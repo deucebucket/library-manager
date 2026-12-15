@@ -487,6 +487,20 @@ def search_bookdb(title, author=None, api_key=None, retry_count=0, bookdb_url=No
         return None
 
 
+# Issue #360: values Skaldleita's transcript parser returns when it has nothing.
+# They must never become an author, title or narrator - or a folder name.
+_PLACEHOLDER_VALUES = {'null', 'none', 'nil', 'n/a', 'na', 'unknown', 'undefined', '-', '?'}
+
+
+def _drop_placeholder(value):
+    """Return None for empty or placeholder strings ("null", "N/A", "Unknown")."""
+    if not isinstance(value, str):
+        return value
+    if value.strip().strip('.').lower() in _PLACEHOLDER_VALUES or not value.strip():
+        return None
+    return value
+
+
 def _map_identify_audio_result(data, url):
     """Map a completed Skaldleita identify_audio payload to an LM result.
 
@@ -550,9 +564,15 @@ def _map_identify_audio_result(data, url):
         'sl_source': sl_source,  # Where SL got the data: 'database', 'audio', or 'live_scrape'
         'requeue_suggested': requeue_suggested,  # True if LM should retry later
         'confidence': 'high' if best_match or sl_source == 'database' else 'medium',
+        # Issue #360: 0 means SL only parsed the transcript; nothing in its catalog backs it.
+        'matched_count': len(matched_books),
         'transcript': transcript[:500],
     }
     result = _sanitize_api_response(result, context='SKALDLEITA')
+    for field in ('author', 'title', 'narrator'):
+        if result.get(field) is not None and _drop_placeholder(result[field]) is None:
+            logger.info(f"[SKALDLEITA] Ignoring placeholder {field}: {result[field]!r}")
+            result[field] = None
     result.update(provider_skaldleita_identity(data, url))
 
     if result['author'] and result['title']:

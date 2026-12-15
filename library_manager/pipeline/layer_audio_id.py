@@ -339,6 +339,118 @@ def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: 
     return result
 
 
+# Words that say nothing about which book a title is ("A novel" matched any
+# "...: A Novel" in the catalog).
+_GENERIC_TITLE_WORDS = {
+    'a', 'an', 'the', 'of', 'and', 'to', 'in', 'on', 'novel', 'book', 'audiobook', 'audio',
+    'edition', 'unabridged', 'abridged', 'part', 'volume', 'vol', 'series', 'listening', 'presents',
+}
+
+
+def _title_words(title: str) -> set:
+    words = re.sub(r'[^a-z0-9\s]', ' ', (title or '').lower()).split()
+    return {w for w in words if w not in _GENERIC_TITLE_WORDS and not w.isdigit()}
+
+
+def _titles_agree(guess: str, catalog: str) -> bool:
+    """True when the catalog title is the book the transcript named.
+
+    Every distinctive word of the shorter title must appear in the longer one
+    ("Goosebumps Horrorland 9. Welcome to Camp Slither" names "Welcome to Camp
+    Slither"), and there must be at least one distinctive word to compare.
+    """
+    a, b = _title_words(guess), _title_words(catalog)
+    if not a or not b:
+        return False
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    return shorter <= longer
+
+
+def _author_name_parts(name: str) -> set:
+    return {p for p in re.sub(r'[^a-z\s]', ' ', (name or '').lower()).split() if len(p) > 2}
+
+
+def _author_evidence(catalog_author: str, guessed_author: str, folder_hint: str,
+                     book_path: str, transcript: str) -> Optional[str]:
+    """Say what independently backs a catalog author, or None.
+
+    A transcript guess's author is usually the narrator or a mishearing
+    ("Aaron Hunter" for Erin Hunter), so the catalog author has to be backed by
+    the guess sharing a name, the folder name, or the spoken intro itself.
+    """
+    parts = _author_name_parts(catalog_author)
+    if not parts:
+        return None
+    if parts & _author_name_parts(guessed_author):
+        return 'guessed author shares a name'
+    # The surname is the last word ("R.L. Stine" -> stine, "Melissa de la Cruz" -> cruz)
+    surname = re.sub(r'[^a-z]', '', catalog_author.lower().split()[-1])
+    if len(surname) < 4:
+        return None
+    folder_text = re.sub(r'[^a-z0-9]', '', f"{Path(book_path).name if book_path else ''} {folder_hint or ''}".lower())
+    if surname in folder_text:
+        return 'folder name'
+    if re.search(r'\b' + re.escape(surname) + r'\b', (transcript or '').lower()):
+        return 'spoken intro'
+    return None
+
+
+def _confirm_transcript_guess(guess: Dict, folder_hint: str, book_path: str,
+                              search_catalog: Optional[Callable]) -> Dict:
+    """Issue #360: turn a Skaldleita transcript-only guess into an answer, or into a hint.
+
+    With no catalog match, SL's author/title is a parse of the spoken intro. Its
+    titles are often right; its authors are often the narrator. The guess becomes
+    an identification only when a catalog record has the same title and its
+    author is backed by something independent (see _author_evidence). Otherwise
+    only the transcript is kept, for the AI/later layers, and nothing is proposed.
+    """
+    hint_only = {'transcript': guess.get('transcript'), 'source': guess.get('source'),
+                 'sl_guess': f"{guess.get('author')} - {guess.get('title')}"}
+    guessed_author, guessed_title = guess.get('author') or '', guess.get('title') or ''
+    if not search_catalog or not _title_words(guessed_title):
+        logger.info(f"[LAYER 1/AUDIO] Transcript-only guess kept as a hint: {guessed_author} - {guessed_title}")
+        return hint_only
+
+    path_author = (folder_hint or '').split(' - ', 1)[0].strip()
+    queries = []
+    if path_author and not is_placeholder_author(path_author) and path_author.lower() != 'none':
+        queries.append(path_author)
+    queries.append(None)
+    for author_query in queries:
+        try:
+            hit = search_catalog(guessed_title, author_query)
+        except Exception as e:  # a failed lookup must not lose the book
+            logger.warning(f"[LAYER 1/AUDIO] Catalog lookup for transcript guess failed: {e}")
+            hit = None
+        if not hit or not hit.get('author') or not hit.get('title'):
+            continue
+        if not _titles_agree(guessed_title, hit['title']):
+            continue
+        why = _author_evidence(hit['author'], guessed_author, folder_hint, book_path, guess.get('transcript'))
+        if not why:
+            logger.info(f"[LAYER 1/AUDIO] Catalog has '{hit['author']} - {hit['title']}' for transcript "
+                        f"guess '{guessed_author} - {guessed_title}', but nothing backs that author")
+            continue
+        logger.info(f"[LAYER 1/AUDIO] Transcript guess '{guessed_author} - {guessed_title}' confirmed by catalog: "
+                    f"{hit['author']} - {hit['title']} ({why})")
+        confirmed = dict(guess)
+        confirmed.update({
+            'author': hit['author'], 'title': hit['title'],
+            'series': hit.get('series'), 'series_num': hit.get('series_num'),
+            'asin': hit.get('asin') or guess.get('asin'), 'book_id': hit.get('book_id'),
+            'confidence': 'medium', 'sl_source': 'audio_confirmed', 'requeue_suggested': False,
+            'matched_count': 1,
+        })
+        if hit.get('skaldleita_book_id'):
+            confirmed['skaldleita_book_id'] = hit['skaldleita_book_id']
+            confirmed['skaldleita_source_url'] = hit.get('skaldleita_source_url')
+        return confirmed
+
+    logger.info(f"[LAYER 1/AUDIO] Transcript-only guess not confirmed, kept as a hint: {guessed_author} - {guessed_title}")
+    return hint_only
+
+
 def _complete_result_from_path(result: Dict, folder_hint: str, book_path: str) -> Dict:
     """
     Use path info to complete partial/truncated Skaldleita results.
@@ -483,7 +595,8 @@ def process_layer_1_audio(
     update_processing_status: Optional[Callable] = None,
     set_current_book: Optional[Callable] = None,
     detect_audio_language: Optional[Callable] = None,
-    limit: Optional[int] = None
+    limit: Optional[int] = None,
+    search_catalog: Optional[Callable] = None
 ) -> Tuple[int, int]:
     """
     Layer 1: Audio Transcription + AI Parsing
@@ -714,6 +827,13 @@ def process_layer_1_audio(
                 api_key=config.get('bookdb_api_key')
             )
             set_api_latency(int((time.time() - api_start) * 1000))
+
+            # Issue #360: SL only parsed the transcript (no catalog match). Confirm the
+            # guess against the catalog before it can become a proposed fix.
+            if (bookdb_result and bookdb_result.get('sl_source') == 'audio'
+                    and bookdb_result.get('matched_count') == 0
+                    and bookdb_result.get('author') and bookdb_result.get('title')):
+                bookdb_result = _confirm_transcript_guess(bookdb_result, folder_hint, book_path, search_catalog)
 
             # Phase 5: Handle requeue_suggested from SL (Skaldleita backbone)
             # If SL has author/title but suggests requeue (live scrape added to staging),
