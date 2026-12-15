@@ -206,6 +206,14 @@ def _store_voice_and_identify_narrator(
         return None
 
 
+# Words that appear in folder names without saying which book it is.
+_NO_IDENTITY_PATH_WORDS = {
+    'unknown', 'none', 'null', 'audiobook', 'audiobooks', 'audio', 'book', 'books',
+    'unabridged', 'abridged', 'various', 'author', 'authors', 'title', 'untitled',
+    'part', 'disc', 'chapter', 'track', 'tracks', 'new', 'unsorted', 'misc',
+}
+
+
 def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: str) -> Dict:
     """
     Sanity check: Compare AI result against path/folder information.
@@ -223,8 +231,11 @@ def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: 
     ai_author = (result.get('author') or '').lower()
     ai_title = (result.get('title') or '').lower()
 
-    # Extract path components for comparison
-    path_parts = book_path.lower() if book_path else folder_hint.lower()
+    # Issue #317: Only the book's own folder/file name and the folder hint are
+    # evidence. The rest of an absolute path (library root, mount points) is not
+    # about this book, and words from it made hash-named folders like
+    # "Unknown/a7f3k2" veto correct Skaldleita database matches.
+    path_parts = Path(book_path).name.lower() if book_path else ''
     hint_parts = folder_hint.lower()
 
     # Clean up - remove common noise
@@ -239,9 +250,12 @@ def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: 
     ai_author_words = clean_text(ai_author)
     ai_title_words = clean_text(ai_title)
 
-    # Check if ANY significant word from AI matches path/hint
+    # Check if ANY significant word from AI matches path/hint. Placeholders
+    # ("Unknown", a None author) and tokens with digits (hashes, years,
+    # part numbers) carry no identity, so they can't contradict an answer.
     significant_ai_words = {w for w in (ai_author_words | ai_title_words) if len(w) > 3}
-    path_hint_words = {w for w in (path_words | hint_words) if len(w) > 3}
+    path_hint_words = {w for w in (path_words | hint_words)
+                       if len(w) > 3 and w not in _NO_IDENTITY_PATH_WORDS and not any(ch.isdigit() for ch in w)}
 
     overlap = significant_ai_words & path_hint_words
 
