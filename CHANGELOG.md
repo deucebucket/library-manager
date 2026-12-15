@@ -2,7 +2,7 @@
 
 All notable changes to Library Manager will be documented in this file.
 
-## [0.9.0-beta.183] - Unreleased
+## [0.9.0-beta.186] - Unreleased
 
 ### Added
 - **#337: "Preferred" naming mode now finds official titles in your language** - The mode
@@ -24,6 +24,17 @@ All notable changes to Library Manager will be documented in this file.
 - The "Tagged" mode is now labelled "Book's own title + language tag", which is what it always
   did. English is allowed as a lookup target (an English-preferring user can look up
   *The Name of the Wind* for *El nombre del viento*).
+
+## [0.9.0-beta.184] - Unreleased
+
+### Fixed
+- **#339: Library's All view could act on the wrong book** - In the default *All* view a row's
+  id was the book's id, but Apply, Reject, Undo and Dismiss send it as a fix id. Whenever a
+  book's id matched another book's fix id, those buttons acted on **that other book** (Apply on
+  *The Last Wish* applied *Season of Storms*' fix), or failed with "Fix not found". Rows now
+  carry their fix id, as in every other filter. A book with several history entries (for
+  example an old applied fix and a new pending one) now appears once, showing its pending fix or
+  else its newest entry, instead of once per entry.
 
 ## [0.9.0-beta.182] - Unreleased
 
