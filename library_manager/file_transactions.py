@@ -368,3 +368,174 @@ def recover_interrupted_apply_fixes(get_db, config):
         logger.warning("Recovered %s interrupted apply operation(s); %s require manual recovery",
                        recovered, manual)
     return {'recovered': recovered, 'manual_recovery': manual}
+
+
+def mark_undo_started(cursor, history_id, operation_id, moving_inventory):
+    """Persist the undo intent before any file moves back (Issue #327).
+
+    ``operation_id`` is the apply receipt (or, for a fix applied before
+    receipts existed, an ``undo_fix`` receipt with the same orientation:
+    source = original location, destination = applied location). The
+    inventory of what is about to move back is stored as phase ``undo``.
+    Returns False if the history row is no longer ``fixed`` (a concurrent undo).
+    """
+    cursor.execute("UPDATE history SET status = 'undoing' WHERE id = ? AND status = 'fixed'",
+                   (history_id,))
+    if cursor.rowcount != 1:
+        return False
+    store_inventory(cursor, operation_id, 'undo', moving_inventory)
+    cursor.execute('''UPDATE file_operations SET status = 'undoing',
+                             updated_at = CURRENT_TIMESTAMP
+                      WHERE id = ?''', (operation_id,))
+    return True
+
+
+def mark_undo_abandoned(cursor, history_id, operation_id, prior_operation_status, message=None):
+    """The files are back at the applied location: the fix stands, Undo can be retried."""
+    cursor.execute('UPDATE file_operations SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+                   (prior_operation_status, operation_id))
+    cursor.execute("UPDATE history SET status = 'fixed', error_message = COALESCE(?, error_message) "
+                   "WHERE id = ?", (message, history_id))
+
+
+def record_undo_completion(cursor, history_row, operation_id, restored_inventory, original_path,
+                           tags_message=""):
+    """Write a verified undo to the receipt, history and book rows (one transaction).
+
+    Shared by History Undo and startup recovery of an interrupted undo.
+    Returns the receipt note (None when the restore is byte-identical to the
+    original apply source).
+    """
+    apply_source_inventory = load_inventory(cursor, operation_id, 'source')
+    receipt_note = None
+    if apply_source_inventory:
+        store_inventory(cursor, operation_id, 'rollback', restored_inventory,
+                        expected=apply_source_inventory)
+        # The move back is verified either way. If the content differs from the
+        # original source (tags written after apply, or edited since), say so on
+        # the receipt rather than implying a byte-identical restore.
+        if not inventories_match(apply_source_inventory, restored_inventory):
+            receipt_note = ('Restored files differ from the original source inventory '
+                            '(content changed after apply, e.g. embedded tags)')
+    else:
+        store_inventory(cursor, operation_id, 'rollback', restored_inventory)
+    cursor.execute('''UPDATE file_operations
+                      SET status = 'rolled_back', rollback_digest = ?, error_message = ?,
+                          updated_at = CURRENT_TIMESTAMP
+                      WHERE id = ?''', (inventory_digest(restored_inventory), receipt_note,
+                                        operation_id))
+    if receipt_note:
+        tags_message += f" Note: {receipt_note.lower()}."
+    cursor.execute("UPDATE history SET status = 'undone', error_message = ? WHERE id = ?",
+                   (f'Manually undone by user{tags_message}', history_row['id']))
+    # 'protected' so a deep rescan won't re-queue the book the user just reverted.
+    cursor.execute('''UPDATE books SET current_author = ?, current_title = ?, path = ?,
+                                       status = 'protected'
+                      WHERE id = ?''',
+                   (history_row['old_author'], history_row['old_title'], str(original_path),
+                    history_row['book_id']))
+    return receipt_note
+
+
+def recover_interrupted_undos(get_db, config):
+    """Reconcile History Undo rows left in ``undoing`` by a hard kill (Issue #327).
+
+    The undo stores what it is about to move back (phase ``undo``) before the
+    move and commits the receipt/history/book rows together after it. So an
+    ``undoing`` row means one of:
+
+    * files still at the applied location -> the undo never moved; the fix stands.
+    * files at the original location and they match the stored inventory ->
+      the move finished; complete the undo records.
+    * anything else -> manual recovery (both or neither path, or a mismatch).
+    """
+    configured_roots = list(config.get('library_paths', []))
+    configured_roots.extend([config.get('watch_folder', ''), config.get('watch_output_folder', '')])
+    roots = _resolved_roots(configured_roots)
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''SELECT h.*, fo.id AS operation_id, fo.operation_type,
+                             fo.source_path AS operation_source,
+                             fo.destination_path AS operation_destination,
+                             fo.destination_existed AS operation_destination_existed
+                      FROM history h
+                      LEFT JOIN file_operations fo ON fo.id = (
+                          SELECT MAX(candidate.id) FROM file_operations candidate
+                          WHERE candidate.history_id = h.id AND candidate.status = 'undoing'
+                      )
+                      WHERE h.status = 'undoing' ''')
+    rows = cursor.fetchall()
+
+    finished = 0
+    reverted = 0
+    manual = 0
+
+    def manual_recovery(row, message):
+        if row['operation_id'] is not None:
+            cursor.execute('''UPDATE file_operations SET status = 'rollback_failed', error_message = ?,
+                                     updated_at = CURRENT_TIMESTAMP WHERE id = ?''',
+                           (message, row['operation_id']))
+        cursor.execute("UPDATE history SET status = 'error', error_message = ? WHERE id = ?",
+                       (f"{message}; manual recovery required", row['id']))
+
+    for row in rows:
+        if row['operation_id'] is None or not row['operation_source'] or not row['operation_destination']:
+            manual_recovery(row, "Interrupted undo has no receipt")
+            manual += 1
+            continue
+        original = Path(row['operation_source'])
+        applied = Path(row['operation_destination'])
+        if not _is_within_roots(original, roots) or not _is_within_roots(applied, roots):
+            manual_recovery(row, "Interrupted undo path is outside configured roots")
+            manual += 1
+            continue
+
+        expected = load_inventory(cursor, row['operation_id'], 'undo')
+        recreate_empty = bool(row['operation_destination_existed'])
+        original_exists = original.exists() or original.is_symlink()
+        applied_exists = applied.exists() or applied.is_symlink()
+        applied_is_leftover = (applied_exists and recreate_empty and applied.is_dir()
+                               and not any(applied.iterdir()))
+        prior_status = 'committed' if row['operation_type'] == 'apply_fix' else 'failed'
+
+        if applied_exists and not applied_is_leftover and not original_exists:
+            mark_undo_abandoned(cursor, row['id'], row['operation_id'], prior_status,
+                                'Undo was interrupted before any file moved; the fix stands and Undo can be retried')
+            reverted += 1
+            continue
+
+        if original_exists and (not applied_exists or applied_is_leftover):
+            try:
+                restored = build_file_inventory(original, roots)
+            except Exception as exc:
+                manual_recovery(row, f"Interrupted undo could not inventory the restored files ({exc})")
+                manual += 1
+                continue
+            if not expected or not inventories_match(expected, restored):
+                manual_recovery(row, "Interrupted undo: restored files do not match what was being moved")
+                manual += 1
+                continue
+            if not applied_exists:
+                if recreate_empty:
+                    try:
+                        applied.mkdir(parents=True, exist_ok=True)
+                    except OSError as exc:
+                        logger.warning("Undo recovery could not recreate empty folder %s: %s", applied, exc)
+                else:
+                    _remove_empty_parents(applied.parent, roots)
+            record_undo_completion(cursor, row, row['operation_id'], restored, original,
+                                   ' (completed on startup after an interruption)')
+            finished += 1
+            continue
+
+        state = "both the original and applied paths exist" if original_exists else "neither path exists"
+        manual_recovery(row, f"Interrupted undo: {state}")
+        manual += 1
+
+    conn.commit()
+    conn.close()
+    if finished or reverted or manual:
+        logger.warning("Interrupted undo recovery: %s completed, %s left applied, %s need manual recovery",
+                       finished, reverted, manual)
+    return {'completed': finished, 'reverted': reverted, 'manual_recovery': manual}

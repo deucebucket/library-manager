@@ -2,6 +2,17 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.187] - Unreleased
+
+### Fixed
+- **#327: An Undo cut short by a crash is finished or reversed at startup** - History Undo now
+  records what it is about to move back (and marks the fix `undoing`) before touching any file.
+  If the process is killed mid-undo, startup recovery checks the disk: files still at the applied
+  location means the fix stands and Undo can be retried; files back at the original location that
+  match the recorded inventory means the undo is completed; anything else (both paths, neither, or
+  changed content) is flagged for manual recovery and nothing is deleted. A second Undo on a fix
+  that is already being undone is refused.
+
 ## [0.9.0-beta.184] - Unreleased
 
 ### Fixed

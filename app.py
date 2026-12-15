@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.184"
+APP_VERSION = "0.9.0-beta.187"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -138,7 +138,11 @@ from library_manager.file_transactions import (
     inventories_match,
     inventory_digest,
     load_inventory,
+    mark_undo_abandoned,
+    mark_undo_started,
+    record_undo_completion,
     recover_interrupted_apply_fixes,
+    recover_interrupted_undos,
     rollback_filesystem_move,
     store_inventory,
 )
@@ -9811,8 +9815,41 @@ def api_undo(history_id):
         tags_note = "; the original tags were already restored" if tags_restored else ""
         recreate_empty = bool(apply_receipt and apply_receipt['destination_existed'])
         moving_inventory = build_file_inventory(new_path, undo_roots)
+
+        # Issue #327: persist the undo intent (and what is about to move) before
+        # the move, so startup recovery can finish or reverse a hard-killed undo.
+        if apply_receipt:
+            undo_operation_id = apply_receipt['id']
+            undo_prior_status = 'committed'
+        else:
+            # Fix applied before receipts existed: same orientation as an apply
+            # receipt (source = original, destination = applied location).
+            c.execute('''INSERT INTO file_operations
+                         (history_id, book_id, operation_type, source_path, destination_path,
+                          database_destination, status, destination_existed)
+                         VALUES (?, ?, 'undo_fix', ?, ?, ?, 'preparing', 0)''',
+                      (history_id, record['book_id'], str(old_path), str(new_path), str(new_path)))
+            undo_operation_id = c.lastrowid
+            undo_prior_status = 'failed'
+        if not mark_undo_started(c, history_id, undo_operation_id, moving_inventory):
+            conn.rollback()
+            conn.close()
+            return jsonify({'success': False,
+                            'error': 'This fix is not in an undoable state (already undone or being undone)'}), 409
+        conn.commit()
+
+        def _abandon_undo():
+            """The files are at the applied location again: the fix stands."""
+            try:
+                mark_undo_abandoned(c, history_id, undo_operation_id, undo_prior_status)
+                conn.commit()
+            except Exception as mark_error:
+                # Startup recovery reconciles the 'undoing' row from the files on disk.
+                logger.error(f"Undo for history {history_id}: could not clear undo marker: {mark_error}")
+
         moved_back, move_detail = rollback_filesystem_move(old_path, new_path, undo_roots)
         if not moved_back:
+            _abandon_undo()
             conn.close()
             logger.error(f"Undo refused for history {history_id}: {move_detail}")
             return jsonify({'success': False, 'error': f'Undo refused: {move_detail}{tags_note}'}), 409
@@ -9824,8 +9861,17 @@ def api_undo(history_id):
             error = reason
             if back_ok:
                 error += f"; the files were moved back to the applied location{tags_note}"
+                _abandon_undo()
             else:
                 error += f". MANUAL RECOVERY REQUIRED: source={old_path}; destination={new_path} ({back_detail})"
+                try:
+                    c.execute("UPDATE history SET status = 'error', error_message = ? WHERE id = ?",
+                              (error, history_id))
+                    c.execute("UPDATE file_operations SET status = 'rollback_failed', error_message = ?, "
+                              "updated_at = CURRENT_TIMESTAMP WHERE id = ?", (back_detail, undo_operation_id))
+                    conn.commit()
+                except Exception as mark_error:
+                    logger.error(f"Undo for history {history_id}: could not record manual recovery: {mark_error}")
             conn.close()
             logger.error(f"Undo for history {history_id}: {error}")
             return jsonify({'success': False, 'error': error}), 500
@@ -9847,34 +9893,10 @@ def api_undo(history_id):
         # The receipt, history and book rows are one transaction. If it fails,
         # the files go back to the applied location so disk and database agree.
         try:
-            if apply_receipt:
-                apply_source_inventory = load_inventory(c, apply_receipt['id'], 'source')
-                store_inventory(c, apply_receipt['id'], 'rollback', restored_inventory,
-                                expected=apply_source_inventory)
-                # The move back is verified either way. If the content differs from
-                # the original source (tags written after apply, or edited since),
-                # say so on the receipt rather than implying a byte-identical restore.
-                if not inventories_match(apply_source_inventory, restored_inventory):
-                    receipt_note = ('Restored files differ from the original source inventory '
-                                    '(content changed after apply, e.g. embedded tags)')
-                    tags_message += f" Note: {receipt_note.lower()}."
-                else:
-                    receipt_note = None
-                c.execute('''UPDATE file_operations
-                             SET status = 'rolled_back', rollback_digest = ?, error_message = ?,
-                                 updated_at = CURRENT_TIMESTAMP
-                             WHERE id = ?''', (inventory_digest(restored_inventory), receipt_note,
-                                               apply_receipt['id']))
-
-            # Update history record
-            c.execute('''UPDATE history SET status = 'undone', error_message = ?
-                         WHERE id = ?''', (f'Manually undone by user{tags_message}', history_id))
-
-            # Update book record back to original - use 'protected' status so deep rescan won't re-queue
-            c.execute('''UPDATE books SET
-                         current_author = ?, current_title = ?, path = ?, status = 'protected'
-                         WHERE id = ?''',
-                      (record['old_author'], record['old_title'], old_path, record['book_id']))
+            receipt_note = record_undo_completion(c, record, undo_operation_id, restored_inventory,
+                                                  old_path, tags_message)
+            if receipt_note:
+                tags_message += f" Note: {receipt_note.lower()}."
             conn.commit()
         except Exception as db_error:
             try:
@@ -13756,6 +13778,7 @@ if __name__ == '__main__':
     init_db()
     get_corrections_components()[0].start()
     recover_interrupted_apply_fixes(get_db, load_config())
+    recover_interrupted_undos(get_db, load_config())  # Issue #327
     recover_interrupted_presort_operations(get_db, load_config())
     cleanup_garbage_entries()  # Remove @eaDir, #recycle, etc. from database (Issue #88)
     cleanup_duplicate_history_entries()  # Remove duplicate history entries (Issue #79)
