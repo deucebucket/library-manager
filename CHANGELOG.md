@@ -2,6 +2,16 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.180] - Unreleased
+
+### Fixed
+- **#333: Voice model is cached in the data folder** - The ~27 MB WeSpeaker model moved from
+  `~/.cache/library-manager/models` to `DATA_DIR/models` (override with `LM_MODEL_CACHE`). It no
+  longer fills the root disk on bare-metal installs, and Docker keeps it across container
+  recreates instead of downloading it again. An existing cached copy is moved over once.
+  Downloads go to a `.part` file and are renamed only when complete, so an interrupted
+  download can't leave a truncated model behind.
+
 ## [0.9.0-beta.179] - Unreleased
 
 ### Fixed
