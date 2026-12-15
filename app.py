@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.185"
+APP_VERSION = "0.9.0-beta.191"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -80,6 +80,7 @@ from library_manager.utils import (
     # path_safety
     sanitize_path_component, build_new_path,
 )
+from library_manager.providers.transcription import transcribe_clip  # Issue #343
 from library_manager.providers import (
     rate_limit_wait, is_circuit_open, record_api_failure, record_api_success,
     handle_rate_limit_response,
@@ -2196,7 +2197,9 @@ def call_audio_provider_chain(audio_file, config, mode='credits', duration=90):
                     logger.debug("[AUDIO CHAIN] Skipping openrouter - no API key")
                     continue
                 # OpenRouter needs transcription first - try local whisper or skip
-                transcript = shared_transcript or transcribe_audio_local(audio_file, duration)
+                if shared_transcript is None:  # Issue #343: transcribe once per chain run
+                    shared_transcript = transcribe_audio_local(audio_file, duration) or ""
+                transcript = shared_transcript
                 if transcript:
                     result = identify_book_from_transcript(transcript, merged_config)
                     if result and result.get('title'):
@@ -2209,7 +2212,9 @@ def call_audio_provider_chain(audio_file, config, mode='credits', duration=90):
 
             elif provider == 'ollama':
                 # Ollama needs transcription first
-                transcript = shared_transcript or transcribe_audio_local(audio_file, duration)
+                if shared_transcript is None:  # Issue #343: transcribe once per chain run
+                    shared_transcript = transcribe_audio_local(audio_file, duration) or ""
+                transcript = shared_transcript
                 if transcript:
                     # Build prompt for book identification
                     prompt = f"""Based on this audiobook transcript excerpt, identify the book.
@@ -2228,7 +2233,9 @@ Return JSON with: author, title, narrator (if mentioned), series (if mentioned),
                     logger.debug("[AUDIO CHAIN] ollama - no transcript available")
 
             elif provider == 'openai_compatible':
-                transcript = shared_transcript or transcribe_audio_local(audio_file, duration)
+                if shared_transcript is None:  # Issue #343: transcribe once per chain run
+                    shared_transcript = transcribe_audio_local(audio_file, duration) or ""
+                transcript = shared_transcript
                 if transcript:
                     prompt = f"""Based on this audiobook transcript excerpt, identify the book.
 
@@ -2396,53 +2403,26 @@ def _verify_and_correct_narrator(audio_file, result, config):
 
 
 def transcribe_audio_local(audio_file, duration=90):
-    """
-    Attempt local audio transcription using whisper.cpp or whisper Python.
-    Returns transcript text or None.
-    """
-    import subprocess
-    import tempfile
+    """Transcribe the start of an audio file for the audio provider chain.
 
+    Issue #343: goes through the configured transcription step (local Whisper,
+    the user's own Whisper server, Gemini) instead of only the openai-whisper
+    package, which most installs don't have. Returns transcript text or None.
+    """
+    sample_path = None
     try:
-        # First extract a sample
         sample_path = extract_audio_sample(audio_file, duration_seconds=duration)
         if not sample_path:
             return None
-
-        try:
-            # Try whisper.cpp (faster if installed)
-            whisper_cpp = shutil.which('whisper.cpp') or shutil.which('whisper-cpp')
-            if whisper_cpp:
-                result = subprocess.run(
-                    [whisper_cpp, '-f', sample_path, '-otxt', '-np'],
-                    capture_output=True, text=True, timeout=120
-                )
-                if result.returncode == 0:
-                    # Read the output text file
-                    txt_path = sample_path + '.txt'
-                    if os.path.exists(txt_path):
-                        with open(txt_path, 'r') as f:
-                            transcript = f.read().strip()
-                        os.unlink(txt_path)
-                        return transcript
-
-            # Try Python whisper (slower, requires pip install openai-whisper)
-            try:
-                import whisper
-                model = whisper.load_model("base")  # Small model for speed
-                result = model.transcribe(sample_path, fp16=False)
-                return result.get('text', '')
-            except ImportError:
-                logger.debug("Local whisper not available - install with: pip install openai-whisper")
-                return None
-
-        finally:
-            if os.path.exists(sample_path):
-                os.unlink(sample_path)
-
+        result = transcribe_clip(sample_path, load_config(), local_model_loader=get_whisper_model)
+        return result['text'] if result else None
     except Exception as e:
-        logger.debug(f"Local transcription failed: {e}")
+        logger.debug(f"Transcription failed: {e}")
         return None
+    finally:
+        if sample_path and os.path.exists(sample_path):
+            os.unlink(sample_path)
+
 
 def analyze_audio_for_credits(folder_path, config):
     """
@@ -2538,37 +2518,23 @@ def get_whisper_model(model_name=None):
 
 
 def transcribe_with_whisper(audio_file, config):
-    """
-    Transcribe audio using local faster-whisper model.
+    """Transcribe an already-extracted sample (Layer 4 content identification).
+
+    Issue #343: uses the configured transcription step, so a Whisper server or
+    Gemini can stand in when Whisper isn't installed locally.
     Returns transcribed text or None on failure.
     """
-    model_name = config.get('whisper_model', 'base')  # tiny, base, small, medium, large-v3
-    model = get_whisper_model(model_name)
-
-    if not model:
-        return None
-
     try:
-        logger.debug(f"[LAYER 4] Transcribing with whisper: {audio_file}")
-        segments, info = model.transcribe(audio_file, beam_size=5)
-
-        # Collect all text
-        text_parts = []
-        for segment in segments:
-            text_parts.append(segment.text)
-
-        transcript = ' '.join(text_parts).strip()
-
-        if transcript:
-            logger.info(f"[LAYER 4] Whisper transcribed {len(transcript)} chars, language: {info.language}")
-            return transcript
-        else:
-            logger.warning("[LAYER 4] Whisper produced empty transcript")
-            return None
-
+        logger.debug(f"[LAYER 4] Transcribing: {audio_file}")
+        result = transcribe_clip(audio_file, config, local_model_loader=get_whisper_model)
     except Exception as e:
-        logger.warning(f"[LAYER 4] Whisper transcription failed: {e}")
+        logger.warning(f"[LAYER 4] Transcription failed: {e}")
         return None
+    if not result:
+        logger.warning("[LAYER 4] No transcription provider produced a transcript")
+        return None
+    logger.info(f"[LAYER 4] Transcribed {len(result['text'])} chars via {result['provider']}")
+    return result['text']
 
 
 def identify_ebook_from_filename(filename, folder_path, config):
@@ -3919,53 +3885,36 @@ Only invent nothing. Return null rather than guess."""
 
 def transcribe_audio_clip(file_path, duration_seconds=30):
     """
-    Transcribe a short clip from an audio file for identification.
-    Uses Whisper API or local Whisper if available.
+    Transcribe a short clip (from 60s in, past the intro) for identification.
+    Issue #343: uses the configured transcription step (local Whisper, your own
+    Whisper server, Gemini); before, only OpenAI's hosted Whisper.
 
     Returns: transcribed text or None
     """
+    import subprocess
+    import tempfile
+
+    tmp_path = None
     try:
-        # Try using OpenAI Whisper API first (if we have a key)
-        secrets = load_secrets()
-        openai_key = secrets.get('openai_api_key') if secrets else None
-
-        if openai_key:
-            # Use OpenAI Whisper API
-            import subprocess
-            import tempfile
-
-            # Extract a clip using ffmpeg
-            with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as tmp:
-                tmp_path = tmp.name
-
-            # Extract 30 seconds starting at 60 seconds in (skip intro)
-            subprocess.run(build_limited_ffmpeg_command([
-                '-y', '-i', str(file_path),
-                '-ss', '60', '-t', str(duration_seconds),
-                '-map', '0:a:0', '-vn', '-sn', '-dn',
-                '-acodec', 'libmp3lame', '-ar', '16000',
-                tmp_path
-            ]), capture_output=True, timeout=30)
-
-            # Send to Whisper API
-            with open(tmp_path, 'rb') as audio_file:
-                response = requests.post(
-                    'https://api.openai.com/v1/audio/transcriptions',
-                    headers={'Authorization': f'Bearer {openai_key}'},
-                    files={'file': audio_file},
-                    data={'model': 'whisper-1'},
-                    timeout=60
-                )
-
-            os.unlink(tmp_path)
-
-            if response.status_code == 200:
-                return response.json().get('text')
-
+        with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as tmp:
+            tmp_path = tmp.name
+        subprocess.run(build_limited_ffmpeg_command([
+            '-y', '-i', str(file_path),
+            '-ss', '60', '-t', str(duration_seconds),
+            '-map', '0:a:0', '-vn', '-sn', '-dn',
+            '-acodec', 'libmp3lame', '-ar', '16000',
+            tmp_path
+        ]), capture_output=True, timeout=30)
+        if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
+            return None
+        result = transcribe_clip(tmp_path, load_config(), local_model_loader=get_whisper_model)
+        return result['text'] if result else None
     except Exception as e:
         logger.debug(f"Audio transcription failed: {e}")
-
-    return None
+        return None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
 
 def search_by_transcription(transcription, config):
@@ -6107,9 +6056,13 @@ def transcribe_audio_intro(file_path, duration_seconds=45, language=None):
     This is where narrators typically announce: title, author, narrator.
     Using 45 seconds keeps file size small for Gemini API (<5MB).
 
+    Issue #343: one clip goes through the configured transcription step
+    (``transcription_provider_chain``: local Whisper, the user's own Whisper
+    server, Gemini) instead of three hard-wired fallbacks.
+
     ``language`` is an ISO 639-1 hint for a book whose language is known;
-    None lets Whisper detect the spoken language (Issue #344: forcing English
-    turned German/Dutch/... intros into phonetic gibberish).
+    None lets the provider detect the spoken language (Issue #344: forcing
+    English turned German/Dutch/... intros into phonetic gibberish).
 
     Returns: transcribed text or None
     """
@@ -6118,6 +6071,7 @@ def transcribe_audio_intro(file_path, duration_seconds=45, language=None):
 
     logger.info(f"[LAYER 1/AUDIO] Transcribing intro: {os.path.basename(str(file_path))}")
 
+    tmp_path = None
     try:
         # Check for symlink - resolve to real file for reading
         file_path = Path(file_path)
@@ -6125,209 +6079,73 @@ def transcribe_audio_intro(file_path, duration_seconds=45, language=None):
             file_path = file_path.resolve()
             logger.debug(f"[LAYER 1/AUDIO] Resolved symlink to: {file_path}")
 
-        # First, try faster-whisper (local, free)
-        whisper_model = get_whisper_model()
-        if whisper_model:
-            # Extract intro clip - keep high quality audio for accurate transcription
-            with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as tmp:
-                tmp_path = tmp.name
+        with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as tmp:
+            tmp_path = tmp.name
+        # Use -ss BEFORE -i for fast input seeking.
+        # Keep 22050Hz for better quality than 16kHz mono.
+        result = subprocess.run(build_limited_ffmpeg_command([
+            '-y',
+            '-ss', '0',
+            '-i', str(file_path),
+            '-t', str(duration_seconds),
+            '-map', '0:a:0', '-vn', '-sn', '-dn',
+            '-acodec', 'libmp3lame', '-ar', '22050', '-ab', '128k',
+            tmp_path
+        ]), capture_output=True, timeout=120)  # 120s for large m4b files with moov at end
+        if result.returncode != 0:
+            logger.warning(f"[LAYER 1/AUDIO] Could not extract intro clip from {file_path.name}")
+            return None
 
-            # Use -ss BEFORE -i for fast input seeking
-            # Keep 22050Hz stereo for better quality than 16kHz mono
-            result = subprocess.run(build_limited_ffmpeg_command([
-                '-y',
-                '-ss', '0',  # Fast seek to start
-                '-i', str(file_path),
-                '-t', str(duration_seconds),  # Extract only this duration
-                '-map', '0:a:0', '-vn', '-sn', '-dn',
-                '-acodec', 'libmp3lame', '-ar', '22050', '-ab', '128k',
-                tmp_path
-            ]), capture_output=True, timeout=120)  # 120s for large m4b files with moov at end
+        # Build initial prompt from folder hints to help with proper noun spelling
+        # Per OpenAI: "Fictitious prompts can steer the model to use particular spellings"
+        initial_prompt = "This is an audiobook introduction. The narrator typically announces the book title, author name, and narrator."
 
-            if result.returncode == 0:
-                # Build initial prompt from folder hints to help with proper noun spelling
-                # Per OpenAI: "Fictitious prompts can steer the model to use particular spellings"
-                initial_prompt = "This is an audiobook introduction. The narrator typically announces the book title, author name, and narrator."
+        # Issue #110: Only use folder hints for clean triage folders
+        folder_path = Path(file_path).parent
+        folder_name = folder_path.name
+        parent_name = folder_path.parent.name if folder_path.parent else ""
+        folder_triage_result = triage_folder(folder_name)
+        if should_use_path_hints(folder_triage_result):
+            hints = []
+            if parent_name and parent_name not in ['audiobooks', 'Unknown', '']:
+                hints.append(parent_name)
+            if folder_name and folder_name not in ['audiobooks', 'Unknown', '']:
+                hints.append(folder_name)
+            if hints:
+                initial_prompt += f" Possible names: {', '.join(hints)}."
+        else:
+            logger.info(f"[LAYER 1/AUDIO] Skipping folder hints (triage: {folder_triage_result}): {folder_name[:40]}")
 
-                # Add folder hints to the prompt if available
-                # Issue #110: Only use folder hints for clean triage folders
-                folder_path = Path(file_path).parent
-                folder_name = folder_path.name
-                parent_name = folder_path.parent.name if folder_path.parent else ""
-
-                # Check folder triage before trusting folder names as hints
-                folder_triage_result = triage_folder(folder_name)
-
-                if should_use_path_hints(folder_triage_result):
-                    # Extract potential author/title from folder structure for spelling hints
-                    hints = []
-                    if parent_name and parent_name not in ['audiobooks', 'Unknown', '']:
-                        hints.append(parent_name)
-                    if folder_name and folder_name not in ['audiobooks', 'Unknown', '']:
-                        hints.append(folder_name)
-
-                    if hints:
-                        initial_prompt += f" Possible names: {', '.join(hints)}."
-                else:
-                    logger.info(f"[LAYER 1/AUDIO] Skipping folder hints (triage: {folder_triage_result}): {folder_name[:40]}")
-
-                # Transcribe with better settings for accuracy
-                segments, info = whisper_model.transcribe(
-                    tmp_path,
-                    beam_size=5,
-                    language=language or None,  # Issue #344: detect unless known
-                    initial_prompt=initial_prompt,
-                    word_timestamps=False,  # Not needed, saves processing
-                    vad_filter=True,  # Filter out silence/music for cleaner transcript
-                    vad_parameters=dict(
-                        min_silence_duration_ms=2000,  # 2 seconds - narrator pauses are normal
-                        speech_pad_ms=500,              # Pad speech segments
-                        threshold=0.3                   # Lower = less aggressive filtering
-                    )
-                )
-                transcript = " ".join([seg.text for seg in segments]).strip()
-                os.unlink(tmp_path)
-
-                if transcript and len(transcript) > 20:
-                    spoken = getattr(info, 'language', None)
-                    spoken_p = getattr(info, 'language_probability', None)
-                    spoken_note = f", spoken language {spoken}" if spoken else ""
-                    if spoken and isinstance(spoken_p, (int, float)):
-                        spoken_note += f" (p={spoken_p:.2f})"
-                    logger.info(f"[LAYER 1/AUDIO] Transcribed {len(transcript)} chars via whisper{spoken_note}")
-                    return transcript
-
+        transcription = transcribe_clip(
+            tmp_path, load_config(),
+            prompt=initial_prompt,
+            language=language or None,  # Issue #344: detect unless known
+            local_model_loader=get_whisper_model,
+            local_options=dict(
+                word_timestamps=False,  # Not needed, saves processing
+                vad_filter=True,  # Filter out silence/music for cleaner transcript
+                vad_parameters=dict(
+                    min_silence_duration_ms=2000,  # 2 seconds - narrator pauses are normal
+                    speech_pad_ms=500,              # Pad speech segments
+                    threshold=0.3                   # Lower = less aggressive filtering
+                ),
+            ),
+            min_chars=21,
+        )
+        if transcription:
+            logger.info(f"[LAYER 1/AUDIO] Transcribed {len(transcription['text'])} chars via {transcription['provider']}")
+            return transcription['text']
+        logger.warning("[LAYER 1/AUDIO] No transcription provider produced a usable transcript")
+        return None
+    except Exception as e:
+        logger.warning(f"[LAYER 1/AUDIO] Intro transcription failed: {e}")
+        return None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
-            except:
+            except OSError:
                 pass
-
-        # Fallback: OpenAI Whisper API
-        secrets = load_secrets()
-        openai_key = secrets.get('openai_api_key') if secrets else None
-
-        if openai_key:
-            with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as tmp:
-                tmp_path = tmp.name
-
-            # Use -ss BEFORE -i for fast input seeking
-            subprocess.run(build_limited_ffmpeg_command([
-                '-y',
-                '-ss', '0',
-                '-i', str(file_path),
-                '-t', str(duration_seconds),
-                '-map', '0:a:0', '-vn', '-sn', '-dn',
-                '-acodec', 'libmp3lame', '-ar', '16000', '-ac', '1',
-                tmp_path
-            ]), capture_output=True, timeout=120)  # 120s for large m4b files
-
-            with open(tmp_path, 'rb') as audio_file:
-                response = requests.post(
-                    'https://api.openai.com/v1/audio/transcriptions',
-                    headers={'Authorization': f'Bearer {openai_key}'},
-                    files={'file': audio_file},
-                    data={'model': 'whisper-1', **({'language': language} if language else {})},
-                    timeout=90
-                )
-
-            os.unlink(tmp_path)
-
-            if response.status_code == 200:
-                transcript = response.json().get('text', '')
-                logger.info(f"[LAYER 1/AUDIO] Transcribed {len(transcript)} chars via OpenAI")
-                return transcript
-
-        # Fallback 3: Use Gemini audio understanding (not transcription, but can extract intro)
-        config = load_config()
-        gemini_key = config.get('gemini_api_key')
-        if gemini_key and not is_circuit_open('gemini'):
-            logger.info("[LAYER 1/AUDIO] Trying Gemini audio analysis as fallback")
-            rate_limit_wait('gemini')  # Respect rate limits
-            # Extract intro clip
-            with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as tmp:
-                tmp_path = tmp.name
-
-            # Use -ss BEFORE -i for fast input seeking
-            result = subprocess.run(build_limited_ffmpeg_command([
-                '-y',
-                '-ss', '0',
-                '-i', str(file_path),
-                '-t', str(duration_seconds),
-                '-map', '0:a:0', '-vn', '-sn', '-dn',
-                '-acodec', 'libmp3lame', '-ar', '16000', '-ac', '1',
-                tmp_path
-            ]), capture_output=True, timeout=120)  # 120s for large m4b files
-
-            if result.returncode == 0 and os.path.exists(tmp_path):
-                # Read audio file and encode as base64
-                import base64
-                with open(tmp_path, 'rb') as f:
-                    audio_data = base64.standard_b64encode(f.read()).decode('utf-8')
-                os.unlink(tmp_path)
-
-                # Send to Gemini with audio using the configured model.
-                prompt = """Listen to this audiobook intro. Write out exactly what the narrator says, word for word.
-Focus on:
-- The book title announcement
-- The author name (who WROTE the book)
-- The narrator name (who is READING the book)
-- Any series information
-
-Just write what you hear - no interpretation or formatting."""
-
-                gemini_model = (config.get('gemini_model') or '').strip()
-                if not gemini_model:
-                    logger.warning("[LAYER 1/AUDIO] Gemini model is not configured")
-                    return None
-                response = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent",
-                    params={'key': gemini_key},
-                    json={
-                        'contents': [{
-                            'parts': [
-                                {'text': prompt},
-                                {'inline_data': {'mime_type': 'audio/mp3', 'data': audio_data}}
-                            ]
-                        }]
-                    },
-                    timeout=60
-                )
-
-                if response.status_code == 200:
-                    text = response.json().get('candidates', [{}])[0].get('content', {}).get('parts', [{}])[0].get('text', '')
-                    if text and len(text) > 20:
-                        logger.info(f"[LAYER 1/AUDIO] Gemini extracted {len(text)} chars from audio")
-                        return text
-                elif response.status_code == 429:
-                    # Rate limit or quota exceeded - trip circuit breaker
-                    try:
-                        error_detail = response.json().get('error', {}).get('message', response.text[:500])
-                    except:
-                        error_detail = response.text[:500]
-                    logger.warning(f"[LAYER 1/AUDIO] Gemini audio analysis failed: {response.status_code} - {error_detail}")
-                    if 'quota' in error_detail.lower() and ('limit: 0' in error_detail or 'exceeded' in error_detail.lower()):
-                        logger.warning("[LAYER 1/AUDIO] Daily quota exhausted - tripping circuit breaker")
-                        record_api_failure('gemini')
-                        record_api_failure('gemini')  # Trip immediately
-                else:
-                    # Log full error for debugging
-                    try:
-                        error_detail = response.json().get('error', {}).get('message', response.text[:200])
-                    except:
-                        error_detail = response.text[:200]
-                    logger.warning(f"[LAYER 1/AUDIO] Gemini audio analysis failed: {response.status_code} - {error_detail}")
-            else:
-                try:
-                    os.unlink(tmp_path)
-                except:
-                    pass
-
-        logger.warning("[LAYER 1/AUDIO] No transcription method available (no whisper, no OpenAI key, Gemini failed)")
-
-    except Exception as e:
-        logger.warning(f"[LAYER 1/AUDIO] Transcription failed: {e}")
-
-    return None
 
 
 def parse_transcript_with_ai(transcript, folder_hint=None, config=None):
@@ -8089,6 +7907,18 @@ def settings_page():
         config['audio_provider_chain'] = [p.strip() for p in audio_chain_str.split(',') if p.strip()]
         text_chain_str = request.form.get('text_provider_chain', 'gemini,openrouter').strip()
         config['text_provider_chain'] = [p.strip() for p in text_chain_str.split(',') if p.strip()]
+        # Issue #343: transcription step. An empty chain is allowed (transcription off).
+        if 'transcription_provider_chain' in request.form:
+            from library_manager.providers.transcription import PROVIDERS as TRANSCRIPTION_PROVIDERS
+            tx_chain = [p.strip() for p in request.form.get('transcription_provider_chain', '').split(',')]
+            config['transcription_provider_chain'] = [p for p in dict.fromkeys(tx_chain) if p in TRANSCRIPTION_PROVIDERS]
+        if 'whisper_server_url' in request.form:
+            server_url = request.form.get('whisper_server_url', '').strip()[:500]
+            if server_url and not server_url.lower().startswith(('http://', 'https://')):
+                server_url = ''
+            config['whisper_server_url'] = server_url
+            config['whisper_server_model'] = request.form.get('whisper_server_model', '').strip()[:200]
+            config['transcription_gemini_model'] = request.form.get('transcription_gemini_model', '').strip()[:200]
 
         # Pipeline order and modular pipeline feature flag
         config['use_modular_pipeline'] = 'use_modular_pipeline' in request.form
@@ -8117,8 +7947,11 @@ def settings_page():
         new_openai_compatible_key = request.form.get('openai_compatible_api_key', '').strip()
         new_google_books_key = request.form.get('google_books_api_key', '').strip()
         new_bookdb_key = request.form.get('bookdb_api_key', '').strip()
+        new_whisper_server_key = request.form.get('whisper_server_api_key', '').strip()
 
         # Only overwrite existing keys if user entered a new value
+        if new_whisper_server_key:
+            secrets['whisper_server_api_key'] = new_whisper_server_key
         if new_openrouter_key:
             secrets['openrouter_api_key'] = new_openrouter_key
         if new_gemini_key:
@@ -8144,6 +7977,8 @@ def settings_page():
         'openai_compatible_api_key',
         'google_books_api_key',
         'bookdb_api_key',
+        'whisper_server_api_key',  # Issue #343
+        'openai_api_key',  # legacy hosted Whisper key, still used when no server URL is set
     )
     for key in settings_secret_keys:
         config[f'has_{key}'] = bool(secrets.get(key) or config.get(key))
@@ -8434,6 +8269,49 @@ def api_scan_status():
     return jsonify({
         'scanning': scan_in_progress
     })
+
+
+@app.route('/api/test_transcription', methods=['POST'])
+def api_test_transcription():
+    """Settings Test button for one transcription provider (Issue #343).
+
+    Uses the values on the form (not yet saved) over the saved ones; a blank
+    key keeps the saved key. Sends a 2-second silent clip, so it checks the
+    connection, the key and the model, not transcription quality.
+    """
+    import tempfile
+    from library_manager.providers.transcription import test_provider, PROVIDERS as TRANSCRIPTION_PROVIDERS
+
+    data = request.get_json(silent=True) or {}
+    provider = str(data.get('provider', '')).strip()
+    if provider not in TRANSCRIPTION_PROVIDERS:
+        return jsonify({'ok': False, 'detail': 'Unknown provider'}), 400
+    config = load_config()
+    for field in ('whisper_server_url', 'whisper_server_model', 'transcription_gemini_model'):
+        if field in data:
+            config[field] = str(data.get(field) or '').strip()[:500]
+    if config.get('whisper_server_url') and not config['whisper_server_url'].lower().startswith(('http://', 'https://')):
+        return jsonify({'ok': False, 'detail': 'The server URL must start with http:// or https://'})
+    if str(data.get('whisper_server_api_key') or '').strip():
+        config['whisper_server_api_key'] = str(data['whisper_server_api_key']).strip()
+
+    tmp_path = None
+    try:
+        # A 2-second silent WAV written directly: no ffmpeg needed to test.
+        import wave
+        with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as tmp:
+            tmp_path = tmp.name
+        with wave.open(tmp_path, 'wb') as clip:
+            clip.setnchannels(1)
+            clip.setsampwidth(2)
+            clip.setframerate(16000)
+            clip.writeframes(b'\x00\x00' * 16000 * 2)
+        return jsonify(test_provider(provider, tmp_path, config, local_model_loader=get_whisper_model))
+    except Exception as e:
+        return jsonify({'ok': False, 'detail': str(e)[:300]})
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
 
 @app.route('/api/whisper-status', methods=['GET'])
@@ -12160,7 +12038,8 @@ def api_clear_api_key():
     # Whitelist of allowed keys to clear
     allowed_keys = [
         'gemini_api_key', 'openrouter_api_key', 'openai_compatible_api_key',
-        'google_books_api_key', 'bookdb_api_key'
+        'google_books_api_key', 'bookdb_api_key',
+        'whisper_server_api_key', 'openai_api_key',  # Issue #343
     ]
 
     if key_name not in allowed_keys:

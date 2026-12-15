@@ -1179,9 +1179,9 @@
                                             {% elif provider == 'gemini' %}
                                             <strong>Gemini</strong> <small class="text-info">(Native audio)</small>
                                             {% elif provider == 'openrouter' %}
-                                            <strong>OpenRouter</strong> <small class="text-warning">(Needs local Whisper)</small>
+                                            <strong>OpenRouter</strong> <small class="text-warning">(Needs transcription)</small>
                                             {% elif provider == 'ollama' %}
-                                            <strong>Ollama</strong> <small class="text-warning">(Needs local Whisper)</small>
+                                            <strong>Ollama</strong> <small class="text-warning">(Needs transcription)</small>
                                             {% elif provider == 'openai_compatible' %}
                                             <strong>llama.cpp / Compatible API</strong> <small class="text-warning">(Needs transcription)</small>
                                             {% endif %}
@@ -1198,9 +1198,9 @@
                                             {% elif provider == 'gemini' %}
                                             <strong>Gemini</strong> <small class="text-info">(Native audio)</small>
                                             {% elif provider == 'openrouter' %}
-                                            <strong>OpenRouter</strong> <small class="text-warning">(Needs local Whisper)</small>
+                                            <strong>OpenRouter</strong> <small class="text-warning">(Needs transcription)</small>
                                             {% elif provider == 'ollama' %}
-                                            <strong>Ollama</strong> <small class="text-warning">(Needs local Whisper)</small>
+                                            <strong>Ollama</strong> <small class="text-warning">(Needs transcription)</small>
                                             {% elif provider == 'openai_compatible' %}
                                             <strong>llama.cpp / Compatible API</strong> <small class="text-warning">(Needs transcription)</small>
                                             {% endif %}
@@ -1209,6 +1209,76 @@
                                     {% endfor %}
                                 </div>
                                 <input type="hidden" name="audio_provider_chain" id="audio_provider_chain" value="{{ audio_chain | join(',') }}">
+                            </div>
+
+                            <!-- Transcription Provider Chain (Issue #343) -->
+                            <div class="mb-3">
+                                <label class="form-label d-flex align-items-center">
+                                    <i class="bi bi-mic me-2"></i> Transcription
+                                    <small class="text-muted ms-2">(speech to text when LM transcribes itself)</small>
+                                </label>
+                                <div id="transcription-provider-chain" class="provider-chain">
+                                    {% set tx_chain = config.transcription_provider_chain if config.transcription_provider_chain is not none else ['local', 'whisper_server', 'gemini'] %}
+                                    {% for provider in tx_chain %}
+                                    <div class="provider-item d-flex align-items-center mb-1 p-2 bg-dark rounded" data-provider="{{ provider }}">
+                                        <i class="bi bi-grip-vertical me-2 text-muted drag-handle" style="cursor: grab;"></i>
+                                        <input type="checkbox" class="form-check-input me-2" checked data-chain="transcription" value="{{ provider }}">
+                                        <span class="me-auto">
+                                            {% if provider == 'local' %}
+                                            <strong>Whisper in Library Manager</strong> <small class="text-success">(local, free)</small>
+                                            {% elif provider == 'whisper_server' %}
+                                            <strong>Your Whisper server</strong> <small class="text-info">(OpenAI-compatible URL)</small>
+                                            {% elif provider == 'gemini' %}
+                                            <strong>Gemini</strong> <small class="text-info">(hears audio, your key)</small>
+                                            {% endif %}
+                                        </span>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 ms-2" onclick="testTranscription('{{ provider }}', this)" aria-label="Test {{ provider }} transcription">Test</button>
+                                    </div>
+                                    {% endfor %}
+                                    {% for provider in ['local', 'whisper_server', 'gemini'] if provider not in tx_chain %}
+                                    <div class="provider-item d-flex align-items-center mb-1 p-2 bg-dark rounded opacity-50" data-provider="{{ provider }}">
+                                        <i class="bi bi-grip-vertical me-2 text-muted drag-handle" style="cursor: grab;"></i>
+                                        <input type="checkbox" class="form-check-input me-2" data-chain="transcription" value="{{ provider }}">
+                                        <span class="me-auto">
+                                            {% if provider == 'local' %}
+                                            <strong>Whisper in Library Manager</strong> <small class="text-success">(local, free)</small>
+                                            {% elif provider == 'whisper_server' %}
+                                            <strong>Your Whisper server</strong> <small class="text-info">(OpenAI-compatible URL)</small>
+                                            {% elif provider == 'gemini' %}
+                                            <strong>Gemini</strong> <small class="text-info">(hears audio, your key)</small>
+                                            {% endif %}
+                                        </span>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 ms-2" onclick="testTranscription('{{ provider }}', this)" aria-label="Test {{ provider }} transcription">Test</button>
+                                    </div>
+                                    {% endfor %}
+                                </div>
+                                <input type="hidden" name="transcription_provider_chain" id="transcription_provider_chain" value="{{ tx_chain | join(',') }}">
+                                <small class="text-muted d-block mb-2">Used for the intro, content analysis and the text-AI audio fallbacks. Skaldleita transcribes inside its own identification and isn't listed here. Unset providers are skipped.</small>
+                                <div class="row g-2">
+                                    <div class="col-md-6">
+                                        <label class="form-label small mb-1" for="whisper_server_url">Whisper server URL</label>
+                                        <input type="url" class="form-control form-control-sm bg-dark text-light" name="whisper_server_url" id="whisper_server_url"
+                                               value="{{ config.whisper_server_url or '' }}" placeholder="http://localhost:8000/v1" maxlength="500">
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label small mb-1" for="whisper_server_model">Model</label>
+                                        <input type="text" class="form-control form-control-sm bg-dark text-light" name="whisper_server_model" id="whisper_server_model"
+                                               value="{{ config.whisper_server_model or '' }}" placeholder="whisper-1" maxlength="200">
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label small mb-1" for="whisper_server_api_key">API key</label>
+                                        <input type="password" class="form-control form-control-sm bg-dark text-light" name="whisper_server_api_key" id="whisper_server_api_key"
+                                               autocomplete="new-password"
+                                               placeholder="{% if config.has_whisper_server_api_key %}Saved - leave blank to keep{% else %}Optional{% endif %}">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label small mb-1" for="transcription_gemini_model">Gemini model for transcription</label>
+                                        <input type="text" class="form-control form-control-sm bg-dark text-light" name="transcription_gemini_model" id="transcription_gemini_model"
+                                               value="{{ config.transcription_gemini_model or '' }}" placeholder="Same as Gemini model in AI settings" maxlength="200">
+                                    </div>
+                                </div>
+                                <small class="text-muted d-block mt-1">Any server with an OpenAI-style <code>/audio/transcriptions</code> endpoint works: Speaches / faster-whisper-server, whisper.cpp server, LocalAI, Groq or OpenAI.
+                                    {% if config.has_openai_api_key and not config.whisper_server_url %}Your saved OpenAI key is used for OpenAI's Whisper until you set a URL.{% endif %}</small>
                             </div>
 
                             <!-- Text Provider Chain -->
@@ -2624,6 +2694,41 @@ function clearApiKey(keyName) {
         }
     })
     .catch(e => alert('Error: ' + e));
+}
+
+// Issue #343: test one transcription provider with the values on the form.
+function testTranscription(provider, btn) {
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Testing...';
+    const val = id => (document.getElementById(id) || {}).value || '';
+    fetch('/api/test_transcription', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            provider: provider,
+            whisper_server_url: val('whisper_server_url'),
+            whisper_server_model: val('whisper_server_model'),
+            whisper_server_api_key: val('whisper_server_api_key'),
+            transcription_gemini_model: val('transcription_gemini_model'),
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        btn.textContent = data.ok ? 'OK' : 'Failed';
+        btn.classList.toggle('btn-outline-success', !!data.ok);
+        btn.classList.toggle('btn-outline-danger', !data.ok);
+        btn.classList.remove('btn-outline-secondary');
+        btn.title = data.detail || '';
+        if (typeof showToast === 'function') {
+            showToast(`${provider}: ${data.detail || (data.ok ? 'OK' : 'Failed')}`, data.ok ? 'success' : 'danger');
+        }
+    })
+    .catch(e => { btn.textContent = 'Failed'; btn.title = String(e); })
+    .finally(() => {
+        btn.disabled = false;
+        setTimeout(() => { btn.textContent = original; }, 6000);
+    });
 }
 
 // Provider Chain Management
