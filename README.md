@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.176--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.177--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,10 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.177** - **No stray words in narrator and title folders**
+> - When an audio intro runs on ("Read by Kate Redding. Chapter One"), the extra words are
+>   trimmed before they can end up in a folder name.
 
 > **beta.176** - **Verified Undo**
 > - History Undo now checks every file it moves back against SHA-256 hashes and records the

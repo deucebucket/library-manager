@@ -73,6 +73,8 @@ jobs:
           python test-env/test-video-api.py
           python test-env/test-music-inspection.py
           python test-env/test-read-only-service.py
+          python test-env/test-credit-bleed.py
+
           python test-env/test-undo-verified.py
 
           python test-env/test-audio-sanity-check.py
