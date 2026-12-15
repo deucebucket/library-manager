@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.192"
+APP_VERSION = "0.9.0-beta.193"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -6417,7 +6417,9 @@ def process_layer_1_audio(config, limit=None):
         update_processing_status=update_status,
         detect_audio_language=detect_audio_language,
         set_current_book=set_book,
-        limit=limit
+        limit=limit,
+        # Issue #360: lets Layer 1 check a transcript-only guess against the catalog
+        search_catalog=lambda title, author: search_bookdb(title, author=author, config=config),
     )
 
 
