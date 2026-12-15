@@ -100,6 +100,7 @@ jobs:
           python test-env/test-first-audio-file.py
           python test-env/test-transcript-guess.py
           python test-env/test-rate-limit-audio-id.py
+          python test-env/test-no-ai-layer4.py
 
   version-check:
     runs-on: ubuntu-latest

@@ -32,6 +32,8 @@ All settings are configured through the web UI at **Settings**. The current UI g
 
 Library Manager continues to use Skaldleita for hosted metadata and audio identification. A self-hosted AI endpoint is an optional fallback for text verification and for parsing transcripts that Skaldleita or local Whisper produced.
 
+With no AI provider configured (no Gemini or OpenRouter key, and no Ollama or OpenAI-compatible server in the text provider chain), the last-resort folder-name layer still works without AI. A database match that agrees with the folder name becomes a pending fix for you to review, and it is never applied automatically, even with auto-fix on. Books with no such match go to Needs Attention, with that reason given. The status bar shows "No AI provider - database matches go to review".
+
 ### Skaldleita access
 
 No signup is required for the default hosted service. If `bookdb_api_key` is empty,
