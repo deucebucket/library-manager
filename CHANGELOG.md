@@ -10,9 +10,10 @@ All notable changes to Library Manager will be documented in this file.
   (`Lasher (David Hartley Margolin For These)`, `Perfect Shadow. Created`). LM now trims, for
   Skaldleita audio-ID results only: a title at a sentence break followed by a credit word
   (`Created`, `Written`, `Narrated`, `Chapter`, ...), and a narrator at a sentence end, a
-  credit or function word (`For`, `With`, `Chapter`, ...), an ALL-CAPS heading word, or a
-  trailing clipped capital. Real names such as `Michael Kramer and Kate Reading`,
-  `Malcolm X` and `Mr. Mercedes` are left alone, and every trim is logged. This backs up the
+  *capitalized* credit or function word (`For`, `With`, `Chapter`, ...), an ALL-CAPS heading
+  word of 4+ letters, or a trailing clipped capital. Initials, abbreviations and co-narrator
+  credits (`R.C. Bray`, `Dr. Jane Smith`, `Kate Reading, RC Bray`, `Rob Inglis with Full
+  Cast`) are left alone, and every trim is logged. This backs up the
   server-side fix in skaldleita#190.
 
 ## [0.9.0-beta.171] - Unreleased

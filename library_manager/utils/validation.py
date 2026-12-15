@@ -435,9 +435,20 @@ _CREDIT_WORDS = (
     'chapter', 'prologue', 'epilogue', 'part', 'book', 'unabridged', 'abridged',
     'introduction', 'foreword',
 )
-_NARRATOR_BLEED_WORDS = set(_CREDIT_WORDS) | {
-    'for', 'with', 'the', 'these', 'this', 'that', 'from', 'welcome', 'tales',
+# Narrator cut words only count when Capitalized: run-on transcripts capitalize
+# the next sentence ("Margolin For These"), while real credits use lowercase
+# joins ("Rob Inglis with Full Cast"). Words common in genuine credits
+# (The, From, Book, Part, Read) are left out entirely.
+_NARRATOR_BLEED_WORDS = {
+    'For', 'These', 'This', 'That', 'Welcome', 'With', 'Chapter', 'Prologue', 'Epilogue',
+    'Introduction', 'Foreword', 'Copyright', 'Published', 'Produced', 'Presented',
+    'Presents', 'Created', 'Written', 'Narrated', 'Performed', 'Directed', 'Adapted',
+    'Translated', 'Unabridged', 'Abridged',
 }
+# A trailing period on these is an abbreviation, not the end of a sentence.
+_NAME_ABBREVIATIONS = {'mr', 'mrs', 'ms', 'dr', 'st', 'jr', 'sr', 'prof', 'rev', 'capt',
+                       'col', 'gen', 'sgt', 'lt', 'mt', 'ft', 'esq'}
+_TRAILING_JOINERS = {'and', '&', 'with', ','}
 _TITLE_BLEED_RE = re.compile(r'\.\s+(?:' + '|'.join(_CREDIT_WORDS) + r')\b.*$', re.IGNORECASE)
 
 
@@ -463,19 +474,26 @@ def strip_credit_bleed(value, field):
     for index, token in enumerate(tokens):
         word = token.strip('.,;:!?')
         if index > 0:
-            if word.lower() in _NARRATOR_BLEED_WORDS:
+            if word in _NARRATOR_BLEED_WORDS:
                 break
             # An ALL-CAPS word after a normally capitalized name is the next
-            # heading ("Kate Redding TALES Prologue"), not part of the name.
-            if len(word) > 1 and word.isupper() and not all(t.isupper() for t in kept):
+            # heading ("Kate Redding TALES Prologue"). Short ones are initials
+            # or acronyms ("RC Bray", "BBC Radio") and stay.
+            if len(word) >= 4 and word.isalpha() and word.isupper() and not all(t.isupper() for t in kept):
                 break
         kept.append(token)
-        # A sentence ends after a full word (not an initial like "R.").
-        if token.endswith('.') and len(word) > 1 and index + 1 < len(tokens):
+        # "Scott Brick. Chapter One": a full word (not an initial like "R.C." or
+        # an abbreviation like "Dr." / "Jr.") ending a sentence before a new one.
+        nxt = tokens[index + 1] if index + 1 < len(tokens) else ''
+        if (token.endswith('.') and len(word) >= 3 and '.' not in word
+                and word.lower() not in _NAME_ABBREVIATIONS and nxt[:1].isupper()):
             break
     # A trailing bare capital is a clipped word ("Kate Redding T"), unless the
     # name would be left with a single word ("Malcolm X").
     if len(kept) > 2 and len(kept[-1]) == 1 and kept[-1].isupper():
+        kept.pop()
+    # A cut can strand a joiner ("Stephen Fry and").
+    while len(kept) > 1 and kept[-1].strip(',').lower() in _TRAILING_JOINERS | {''}:
         kept.pop()
     cleaned = ' '.join(kept).rstrip('.,;: ')
     return cleaned or text
