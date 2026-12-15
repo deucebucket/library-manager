@@ -91,6 +91,8 @@ jobs:
 
           python test-env/test-intro-transcription-language.py
 
+          python test-env/test-sl-language-trust.py
+
           python test-env/test-library-all-view-ids.py
 
   version-check:
