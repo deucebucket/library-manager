@@ -11,8 +11,10 @@ All notable changes to Library Manager will be documented in this file.
   instead of applying a correction, and put English books into the Dutch language folder. Now
   only English, for an English-preferring user, skips the evidence check; any other language
   needs a function word or a letter distinctive to it. A title with no evidence is "unknown"
-  instead of being reported as English: it gets no language tag, passes the strict-language
-  filters, and never blocks a correction.
+  instead of being reported as English: it gets no language tag and passes the strict-language
+  filters. *Keep original titles* still protects titles in your language that carry no evidence
+  (*Die Verwandlung*, *Tintenherz*): such a title is kept when the suggestion looks like a
+  translation (no words in common), while a correction that shares words goes through.
 
 ## [0.9.0-beta.181] - Unreleased
 

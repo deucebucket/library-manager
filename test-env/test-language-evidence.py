@@ -111,10 +111,14 @@ for title, pref, expected in [("De ontdekking van de hemel", 'nl', 'nl'),
                               ("Pán prstenů", 'cs', 'cs')]:
     lang = _detect_title_language(title, preferred_language=pref)
     check(f"preferred {pref}: {title!r} -> {expected}", lang == expected, f"got: {lang}")
-# A lone English-lookalike word ('die') is weak evidence even for a German user:
-# unknown is acceptable, a non-German label is not.
+# A lone English-lookalike word ('die') is weak evidence even for a German user, so
+# this stays unknown (the price of keeping 'Die Another Day' from becoming German).
+# should_preserve_original_title covers it separately (see below).
 lang = _detect_title_language("Die unendliche Geschichte", preferred_language='de')
-check("preferred de: 'Die unendliche Geschichte' -> de or unknown", lang in ('de', None), f"got: {lang}")
+check("preferred de: 'Die unendliche Geschichte' -> unknown", lang is None, f"got: {lang}")
+for title in ("Die Another Day", "Die Laughing", "Den Mother", "Outliers"):
+    lang = _detect_title_language(title, preferred_language='de')
+    check(f"preferred de: English {title!r} is not de", lang != 'de', f"got: {lang}")
 lang = _detect_title_language("Live and Let Die", preferred_language='de')
 check("preferred de: 'Live and Let Die' is not de", lang != 'de', f"got: {lang}")
 
@@ -131,12 +135,32 @@ check("app wrapper returns None for empty text",
 
 # Preserve-original must not keep a wrong title just because its language is unknown,
 # and must not fire on the old false-nl label.
-nl_cfg = {'preserve_original_titles': True, 'preferred_language': 'nl'}
-check("nl user: unknown original does not block an English correction",
-      app_module.should_preserve_original_title("Alien: Covenant Origins", "The Name of the Wind", nl_cfg) is False)
-check("de user: real German original still preserved over English suggestion",
-      app_module.should_preserve_original_title("Der Herr der Ringe", "The Lord of the Rings",
-                                                {'preserve_original_titles': True, 'preferred_language': 'de'}) is True)
+# A translation shares no words with the original; a correction usually does.
+for pref, original, suggestion, expected in [
+        # corrections of evidence-less English titles go through (the #336 bug)
+        ('nl', "Alien Covenant Origins", "Alien: Covenant - Origins", False),
+        ('nl', "Alien: Covenant Origins", "The Official Movie Novelization of Alien: Covenant", False),
+        ('de', "Outliers", "Outliers: The Story of Success", False),
+        ('de', "Live and Let Die", "Live and Let Die: James Bond 007", False),
+        ('de', "Den Mother", "The Den Mother", False),
+        ('de', "a7f3k2", "Edgedancer", False),
+        ('en', "Lasher", "The Witching Hour", False),
+        # genuine titles in the user's language are kept over their English translation,
+        # with or without function-word evidence (reviewer finding on #338)
+        ('de', "Der Herr der Ringe", "The Lord of the Rings", True),
+        ('de', "Die Verwandlung", "The Metamorphosis", True),
+        ('de', "Tintenherz", "Inkheart", True),
+        ('de', "Schattenspiel", "Shadow Play", True),
+        ('nl', "Hoe overleef ik", "How Do I Survive", True),
+        ('nl', "Het diner", "The Dinner", True),
+        # an evidence-less suggestion still counts as English, as before #336
+        ('de', "Der Schwarm", "Swarm", True)]:
+    got = app_module.should_preserve_original_title(
+        original, suggestion, {'preserve_original_titles': True, 'preferred_language': pref})
+    check(f"{pref} user: preserve {original!r} over {suggestion!r} -> {expected}", got is expected, f"got: {got}")
+check("preserve_original_titles off never preserves",
+      app_module.should_preserve_original_title("Tintenherz", "Inkheart",
+                                                {'preserve_original_titles': False, 'preferred_language': 'de'}) is False)
 
 # Strict-language filtering treats unknown as uncertain (kept), a real foreign hit as filtered.
 def _stub(title):
@@ -161,8 +185,33 @@ check("strict filter keeps an unknown-language candidate (nl user)",
       'Alien: Covenant Origins' in kept, f"kept: {kept}")
 check("strict filter still drops an evidenced German candidate (nl user)",
       not any('Der Ursprung' in t for t in kept), f"kept: {kept}")
-check("strict AI-result check treats unknown (None) as uncertain",
-      "if result_lang not in (None, preferred_lang, 'en'):" in inspect.getsource(app_module))
+
+
+def _ai_identify(title, pref):
+    """Run identify_book_with_ai with the AI and validators stubbed out."""
+    names = ('call_text_provider_chain', 'validate_ai_result', 'calculate_input_quality',
+             'contribute_to_community')
+    saved = {n: getattr(app_module, n) for n in names}
+    try:
+        app_module.call_text_provider_chain = lambda prompt, config: {
+            'author': 'Some Author', 'title': title, 'confidence': 'high'}
+        app_module.validate_ai_result = lambda *a, **k: (True, 'high', 'validated')
+        app_module.calculate_input_quality = lambda *a, **k: (100, [])
+        app_module.contribute_to_community = lambda *a, **k: None
+        return app_module.identify_book_with_ai(
+            {'files': [], 'detected_info': {}, 'folder_name': 'Some Author - ' + title},
+            {'preferred_language': pref, 'strict_language_matching': True})
+    finally:
+        for n, fn in saved.items():
+            setattr(app_module, n, fn)
+
+
+res = _ai_identify('Alien: Covenant Origins', 'nl')
+check("AI result with unknown language is kept (nl user)",
+      res and res.get('title') == 'Alien: Covenant Origins', f"got: {res}")
+res = _ai_identify('Der Herr der Ringe', 'nl')
+check("AI result in evidenced German is rejected (nl user)",
+      res and str(res.get('reason', '')).startswith('language_mismatch'), f"got: {res}")
 
 
 print("\n--- Skaldleita edition language is not the audio language ---")

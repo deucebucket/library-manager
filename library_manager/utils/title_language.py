@@ -109,3 +109,21 @@ def detect_title_language(text, preferred_language=None):
         return detected
     logger.debug(f"[LANG] Ignoring title language guess '{detected}' without evidence for {text!r}")
     return None
+
+
+def raw_title_language_guess(text):
+    """langdetect's unguarded guess, or None. Not evidence on its own: only for
+    callers that combine it with another signal (see should_preserve_original_title)."""
+    if not text or len(text) < 3:
+        return None
+    try:
+        from langdetect import detect, DetectorFactory
+        DetectorFactory.seed = 0
+        return detect(text) or None
+    except Exception:
+        return None
+
+
+def title_words(text):
+    """Lower-cased words of 3+ letters, for comparing two titles."""
+    return {w for w in re.findall(r"[^\W\d_]+", (text or '').lower()) if len(w) >= 3}

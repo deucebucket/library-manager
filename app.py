@@ -963,19 +963,34 @@ def should_preserve_original_title(original_title, suggested_title, config):
     original_lang = detect_title_language(original_title, preferred_lang)
     suggested_lang = detect_title_language(suggested_title, preferred_lang)
 
-    # Issue #336: an unknown original language is no reason to keep a wrong title.
+    # An unknown suggestion counts as English here, as it did before #336.
+    suggestion_english = suggested_lang in (None, 'en')
+
+    # Issue #336: titles in the user's own language often carry no evidence
+    # ("Die Verwandlung", "Tintenherz"), so their language is unknown. Keep such
+    # an original only when langdetect leans to the preferred language AND the
+    # suggestion looks like a translation (no words in common). A correction
+    # usually shares words with the original ("Alien Covenant Origins" ->
+    # "Alien: Covenant - Origins") and goes through.
     if not original_lang:
+        from library_manager.utils.title_language import raw_title_language_guess, title_words
+        if (preferred_lang != 'en' and suggestion_english
+                and raw_title_language_guess(original_title) == preferred_lang
+                and not (title_words(original_title) & title_words(suggested_title))):
+            logger.info(f"Preserving original title '{original_title}' (likely {preferred_lang}) - "
+                        f"'{suggested_title}' looks like a translation")
+            return True
         return False
 
     # If original is in user's preferred language but suggestion is in English,
     # preserve the original (user wants German, original is German, don't replace with English)
-    if original_lang == preferred_lang and suggested_lang == 'en' and preferred_lang != 'en':
+    if original_lang == preferred_lang and suggestion_english and preferred_lang != 'en':
         logger.info(f"Preserving original title '{original_title}' ({original_lang}) - user prefers {preferred_lang}")
         return True
 
     # If original is in a non-English language and suggestion is English,
     # preserve original if "preserve_original_titles" is enabled
-    if original_lang != 'en' and suggested_lang == 'en':
+    if original_lang != 'en' and suggestion_english:
         logger.info(f"Preserving foreign title '{original_title}' ({original_lang}) instead of English '{suggested_title}'")
         return True
 
