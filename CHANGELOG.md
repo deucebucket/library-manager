@@ -17,6 +17,55 @@ All notable changes to Library Manager will be documented in this file.
   is left in place. Known gap: a hard process kill between the move and the database
   commit is not yet reconciled at startup (#327).
 
+## [0.9.0-beta.175] - Unreleased
+
+### Fixed
+- **#317: Junk folder names no longer veto correct audio identifications** - The audio-ID
+  sanity check compared answers against the whole absolute path, so library-root words and
+  placeholders made hash-named folders (e.g. `Unknown/a7f3k2`) reject a correct Skaldleita
+  database match. Only the folder hint and the book's own folder/file name now count, and
+  placeholders (`Unknown`, `None`, `Audiobook`, ...) and digit tokens (hashes, years) are
+  ignored. Informative folders still veto mismatched answers.
+  A single distinctive word in the book's own folder is still enough to reject a wrong
+  match (`Unknown - Dune` vs *Mistborn*), and download/torrent junk words (`Downloads`,
+  `complete`, `audiobookbay`, ...) are never evidence.
+
+## [0.9.0-beta.174] - Unreleased
+
+### Fixed
+- **#320: Rejecting a fix no longer keeps the rejected identity** - Reject and Reject All
+  restore the book's pre-proposal author/title and drop the rejected identification from
+  its profile (author/title/narrator/series/year/edition, book ID, Skaldleita book ID and
+  source), so the Library shows the real name and the corrections feed cannot target the
+  book as the rejected one. Audio fingerprint, voice IDs, ripper tag and language choices
+  are kept. Button status behavior is unchanged.
+  Only a pending (unapplied) fix can be rejected; an applied fix returns an error pointing
+  to Undo, instead of renaming the book in the database while its folder keeps the new
+  name. The rejected identification's confidence and verification layers are cleared too,
+  so the book isn't treated as already verified.
+
+## [0.9.0-beta.173] - Unreleased
+
+### Fixed
+- **#318: False book languages from edition metadata and short titles** - Skaldleita's
+  audio-ID `language` (the catalog language of one matched edition) no longer becomes a
+  book's language; only Skaldleita's `detected_language` describes the audio, and the
+  edition value is kept as `edition_language`. Title language guesses now need evidence:
+  a non-preferred Latin-script language requires a function word (or, for languages without
+  a word list, a letter distinctive to it, such as Czech `ů`), so short English titles
+  are no longer tagged Dutch/Latvian/French, kept as "foreign originals", or filtered out
+  for non-English users. The four duplicated title detectors now share one implementation.
+
+## [0.9.0-beta.172] - Unreleased
+
+### Security
+- **#314: Private video receipts before first write** — The loopback video organizer
+  uses one symlink-free, private-parent, inode-bound connection path for startup,
+  apply, and verify. It creates or tightens its SQLite ledger as mode 0600 before
+  schema initialization, binds application/schema versions, validates the exact table
+  and partial-unique-index definitions, and rejects substituted files, hard links,
+  non-regular paths, added triggers/views, or permissive lookalike schemas.
+
 ## [0.9.0-beta.171] - Unreleased
 
 ### Added
