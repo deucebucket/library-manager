@@ -21,6 +21,25 @@
 >   audio alone; the folder name no longer "contradicts" a correct Skaldleita match.
 > - Folders that do name a book still block an answer that doesn't fit them.
 
+> **beta.174** - **Rejecting a wrong suggestion really rejects it**
+> - The book keeps its original name instead of the suggestion you turned down.
+> - The rejected match is removed from the book's profile, so Skaldleita corrections for
+>   that other book can no longer be applied to this one.
+
+> **beta.173** - **No more false book languages**
+> - A Skaldleita match's edition language no longer sets a book's language, so an English
+>   audiobook that matched a Spanish edition is no longer counted as Spanish.
+> - Short titles need evidence before they count as another language: "Alien: Covenant
+>   Origins" is no longer Dutch, and won't trigger the multi-language sort prompt.
+
+> **beta.172** - **Private video receipts before first write**
+> - Creates or tightens the loopback video organizer's receipt database as mode 0600
+>   before SQLite initializes the ledger or accepts a request.
+> - Uses one symlink-free, private-parent, inode-bound connection path for startup,
+>   apply, and verify; substituted files, hard links, and non-regular paths are refused.
+> - Marks and validates the exact table/index schema and rejects added triggers or
+>   permissive lookalike ledgers before operation evidence can be trusted.
+
 > **beta.169** - **Jellyfin 10.11 exact video verification**
 > - Replaces Jellyfin's removed provider-ID query with a bounded scan of only the
 >   configured destination library.
