@@ -10741,6 +10741,8 @@ def api_library():
 
     # Whitelist of sortable columns per table context
     BOOK_SORT_COLS = {'author': 'current_author', 'title': 'current_title', 'status': 'status'}
+    # The All view joins history, so a bare "status" is ambiguous there.
+    ALL_SORT_COLS = {'author': 'b.current_author', 'title': 'b.current_title', 'status': 'b.status'}
     HISTORY_SORT_COLS = {'author': 'h.old_author', 'title': 'h.old_title', 'status': 'h.status', 'date': 'h.fixed_at'}
     QUEUE_SORT_COLS = {'author': 'b.current_author', 'title': 'b.current_title', 'priority': 'q.priority'}
 
@@ -11179,10 +11181,12 @@ def api_library():
         counts['search'] = c.fetchone()[0]
 
     else:  # 'all' - show everything from books table
-        order = build_order_by(BOOK_SORT_COLS, 'current_author ASC, current_title ASC')
-        # Issue #339: join ONE history row per book (its pending fix if any,
-        # otherwise its newest entry) and expose that row's id: the row actions
-        # (Apply/Reject/Undo/Dismiss) take a history id, not a book id.
+        # Issue #339: join ONE history row per book and expose that row's id:
+        # the row actions (Apply/Reject/Undo/Dismiss) take a history id, not a
+        # book id. Pick the row those actions need: the pending fix if any; for
+        # a fixed book, its newest applied fix (Undo must not hit a later
+        # 'undone' or 'error' row); otherwise the newest entry.
+        order = build_order_by(ALL_SORT_COLS, 'b.current_author ASC, b.current_title ASC')
         c.execute('''SELECT b.id, b.path, b.current_author, b.current_title, b.status,
                             b.user_locked, b.confidence, b.media_type, b.folder_triage,
                             h.id as history_id,
@@ -11193,7 +11197,11 @@ def api_library():
                      LEFT JOIN history h ON h.id = (
                          SELECT h2.id FROM history h2
                          WHERE h2.book_id = b.id
-                         ORDER BY CASE WHEN h2.status = 'pending_fix' THEN 0 ELSE 1 END, h2.id DESC
+                         ORDER BY CASE WHEN h2.status = 'pending_fix' THEN 0
+                                       WHEN h2.status = 'fixed' AND (SELECT bs.status FROM books bs
+                                                                     WHERE bs.id = h2.book_id) = 'fixed' THEN 1
+                                       ELSE 2 END,
+                                  h2.id DESC
                          LIMIT 1)
                      WHERE b.status NOT IN ('series_folder', 'multi_book_files')
                      ''' + order + '''

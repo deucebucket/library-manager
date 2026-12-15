@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
     conn = database.get_db()
     c = conn.cursor()
     books = {}
-    for name in ('Alpha', 'Witcher', 'Gamma', 'Delta', 'Epsilon', 'Storms', 'Eta'):
+    for name in ('Alpha', 'Witcher', 'Gamma', 'Delta', 'Epsilon', 'Storms', 'Eta', 'Theta', 'Iota', 'Kappa'):
         c.execute('''INSERT INTO books (path, current_author, current_title, status)
                      VALUES (?, 'Author', ?, 'verified')''', (str(lib / 'Author' / name), name))
         books[name] = c.lastrowid
@@ -63,7 +63,16 @@ with tempfile.TemporaryDirectory() as tmp:
     # A book with an error then a later fixed entry: one row, the newest (fixed).
     add_history('Delta', 'error', 'Delta Err')
     delta_fixed = add_history('Delta', 'fixed', 'Delta Done')
-    for name in ('Witcher', 'Storms', 'Gamma'):
+    # Review findings: a pending fix older than a later entry still wins, and a
+    # fixed book's Undo targets its applied fix, not a later 'undone'/'error' row.
+    theta_pending = add_history('Theta', 'pending_fix', 'Theta New')
+    add_history('Theta', 'error', 'Theta Err')
+    iota_fixed = add_history('Iota', 'fixed', 'Iota Done')
+    add_history('Iota', 'undone', 'Iota Done')
+    kappa_fixed = add_history('Kappa', 'fixed', 'Kappa Done')
+    add_history('Kappa', 'error', 'Kappa Err')
+    c.execute("UPDATE books SET status = 'fixed' WHERE id IN (?, ?)", (books['Iota'], books['Kappa']))
+    for name in ('Witcher', 'Storms', 'Gamma', 'Theta'):
         c.execute("UPDATE books SET status = 'pending_fix' WHERE id = ?", (books[name],))
     c.execute("UPDATE books SET status = 'fixed' WHERE id = ?", (books['Delta'],))
     conn.commit()
@@ -93,6 +102,20 @@ with tempfile.TemporaryDirectory() as tmp:
           delta['id'] == delta_fixed and delta['type'] == 'fixed', f"got: {delta}")
     check("book without history keeps its book id", alpha['id'] == books['Alpha'] and alpha['type'] == 'book',
           f"got: {alpha}")
+
+    theta = rows[books['Theta']][0]
+    iota = rows[books['Iota']][0]
+    kappa = rows[books['Kappa']][0]
+    check("an older pending fix beats a newer error row",
+          theta['id'] == theta_pending and theta['type'] == 'pending_fix', f"got: {theta}")
+    check("fixed book: Undo targets the applied fix, not a later 'undone' row",
+          iota['id'] == iota_fixed and iota['type'] == 'fixed', f"got: {iota['id']} {iota['type']}")
+    check("fixed book: Undo targets the applied fix, not a later 'error' row",
+          kappa['id'] == kappa_fixed and kappa['type'] == 'fixed', f"got: {kappa['id']} {kappa['type']}")
+
+    for sort in ('status', 'author', 'title'):
+        r = client.get(f'/api/library?sort={sort}')
+        check(f"All view sorts by {sort} without error", r.status_code == 200, f"got: {r.status_code}")
 
     # The real consequence: Reject on the Witcher row must reject the Witcher fix.
     r = client.post(f"/api/reject_fix/{witcher['id']}")
