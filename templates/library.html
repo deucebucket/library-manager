@@ -293,6 +293,7 @@ let currentSort = '';
 let currentSortDir = 'asc';
 let libraryData = null;
 let skipConfirmations = {{ 'true' if config.get('skip_confirmations') else 'false' }};
+const LOCALIZE_LANGUAGE = {{ localize_language|tojson }};  // Issue #337: set in "Preferred" naming mode
 let isProcessing = false;
 let suppressProcessingWarning = false;
 
@@ -593,6 +594,12 @@ function getActions(item) {
     }
 
     if (item.type === 'pending_fix') {
+        if (LOCALIZE_LANGUAGE) {
+            html += `
+            <button class="btn btn-outline-info btn-sm action-btn me-1" onclick="findLocalizedTitle(${item.id}, this, loadLibrary)" title="Find official ${escapeHtml(LOCALIZE_LANGUAGE)} title" aria-label="Find official ${escapeHtml(LOCALIZE_LANGUAGE)} title">
+                <i class="bi bi-translate"></i>
+            </button>`;
+        }
         html += `
             <button class="btn btn-success btn-sm action-btn" onclick="applyFix(${item.id})" title="Apply" aria-label="Apply">
                 <i class="bi bi-check"></i>

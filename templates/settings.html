@@ -236,15 +236,37 @@
                                         Native - Name in book's detected language (Recommended)
                                     </option>
                                     <option value="preferred" {% if config.multilang_naming_mode == 'preferred' %}selected{% endif %}>
-                                        Preferred - Always use your preferred language
+                                        Preferred - Offer your language's official title on pending fixes
                                     </option>
                                     <option value="tagged" {% if config.multilang_naming_mode == 'tagged' %}selected{% endif %}>
-                                        Tagged - Use preferred + add language tag
+                                        Tagged - Book's own title + language tag
                                     </option>
                                 </select>
                                 <small class="text-muted d-block mb-2">
-                                    Native: Russian books get Russian titles, English books get English titles.
+                                    Native: titles stay in the book's own language. Preferred: a translate button on each
+                                    pending fix looks up the official published title in your language (needs an AI provider)
+                                    and asks before using it; nothing is renamed automatically.
                                 </small>
+                                <div id="localization_model_options" class="ms-3 mb-2" style="display: {% if config.multilang_naming_mode == 'preferred' %}block{% else %}none{% endif %};">
+                                    <div class="row g-2">
+                                        <div class="col-6">
+                                            <label class="form-label small mb-1" for="localization_provider">Title lookup provider</label>
+                                            <select class="form-select bg-dark text-light form-select-sm" name="localization_provider" id="localization_provider" onchange="syncLocalizationModelField()">
+                                                <option value="" {% if not config.localization_provider %}selected{% endif %}>Same as text AI chain</option>
+                                                <option value="ollama" {% if config.localization_provider == 'ollama' %}selected{% endif %}>Ollama (local)</option>
+                                                <option value="openai_compatible" {% if config.localization_provider == 'openai_compatible' %}selected{% endif %}>OpenAI-compatible (local / own server)</option>
+                                                <option value="gemini" {% if config.localization_provider == 'gemini' %}selected{% endif %}>Gemini (your key)</option>
+                                                <option value="openrouter" {% if config.localization_provider == 'openrouter' %}selected{% endif %}>OpenRouter (your key)</option>
+                                            </select>
+                                        </div>
+                                        <div class="col-6">
+                                            <label class="form-label small mb-1" for="localization_model">Model</label>
+                                            <input type="text" class="form-control bg-dark text-light form-control-sm" name="localization_model" id="localization_model"
+                                                   value="{{ config.localization_model or '' }}" placeholder="Provider's model" maxlength="200">
+                                        </div>
+                                    </div>
+                                    <small class="text-muted d-block mt-1">Runs only when you press a fix's translate button. Model is used only with a specific provider; blank uses that provider's model from AI settings.</small>
+                                </div>
 
                                 <div class="form-check form-switch mb-2">
                                     <input class="form-check-input" type="checkbox" name="language_tag_enabled" id="language_tag_enabled"
@@ -2178,7 +2200,26 @@ function toggleLanguageTagOptions() {
     if (optionsDiv) {
         optionsDiv.style.display = (mode === 'tagged' || tagEnabled) ? 'block' : 'none';
     }
+    const locDiv = document.getElementById('localization_model_options');
+    if (locDiv) {
+        locDiv.style.display = mode === 'preferred' ? 'block' : 'none';
+    }
+    syncLocalizationModelField();
     updateLanguageTagPreview();
+}
+
+// The model box only applies to a specific provider; with the text chain each
+// provider uses its own model. readOnly (not disabled) keeps the saved value.
+document.addEventListener('DOMContentLoaded', syncLocalizationModelField);
+function syncLocalizationModelField() {
+    const provider = document.getElementById('localization_provider');
+    const model = document.getElementById('localization_model');
+    if (!provider || !model) return;
+    const chain = !provider.value;
+    model.readOnly = chain;
+    model.classList.toggle('opacity-50', chain);
+    model.placeholder = chain ? 'Pick a provider to set a model' : "Provider's model";
+    model.title = chain ? 'Each provider in the text AI chain uses its own model from AI settings' : '';
 }
 
 function updateLanguageTagPreview() {

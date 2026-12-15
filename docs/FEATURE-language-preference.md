@@ -15,9 +15,9 @@ This feature is implemented. The current behavior is configured in Settings and 
 
 `multilang_naming_mode` supports:
 
-- `native` — use the book's detected language.
-- `preferred` — use the configured preferred language.
-- `tagged` — use preferred naming with a language tag.
+- `native`: keep the title in the book's own language.
+- `preferred`: pending fixes in Library and History get a translate button. It asks your AI provider for the book's **official published** title in your preferred language, checks the answer (it must differ from the current title, must not look like another language, and must use your language's script), and shows it for you to confirm. Only a confirmed title changes the fix (title and destination folder), and that book is then locked against rescans. Nothing is renamed automatically, because an AI asked for an "official" title can invent one. Without an AI provider the button reports that no source answered. A catalog source can be added later (Skaldleita does not link works to their translations yet).
+- `tagged`: keep the book's own title and add a language tag.
 
 Language tags can use full names, ISO 639-1/639-2 codes, bracketed forms, or flags. Positions include before/after title, language subfolder, and top-level language folder. Custom templates support `{language}`, `{lang_code}`, and `{lang_flag}`.
 

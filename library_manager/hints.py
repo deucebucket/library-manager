@@ -40,7 +40,7 @@ HINTS = {
     'series_grouping': 'Groups series books under a shared folder: Author/Series Name/1 - Title. Keeps multi-book series organized together.',
     'standardize_initials': 'Normalizes author initials to a consistent format (e.g., "JRR Tolkien" and "J.R.R. Tolkien" both become "J. R. R. Tolkien"). Prevents duplicate author folders.',
     'strip_unabridged': 'Removes "(Unabridged)", "[Unabridged]", and similar markers from book titles during rename.',
-    'multilang_naming': 'Controls how non-English books are named. Native keeps the original language title. Preferred translates to your language. Tagged adds a language indicator.',
+    'multilang_naming': 'Controls how books in other languages are named. Native keeps the title in the book\'s own language. Preferred adds a button on pending fixes that looks up the official published title in your language and asks before using it. Tagged keeps the book\'s own title and adds a language indicator.',
     'series_language_override': 'Locks a series to a fixed language, skipping audio/title language detection for its books. Useful when a series is consistently misdetected. Leave on Auto to detect each book normally.',
 
     # === Settings - Watch Folder ===

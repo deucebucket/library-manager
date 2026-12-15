@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.189--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.190--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,11 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.190** - **Official titles in your language, on request**
+> - In *Preferred* naming mode, a translate button on each pending fix looks up the book's
+>   official title in your language (e.g. *Der Name des Windes*) and asks before using it.
+> - It can run on its own model, including a local one (Ollama / OpenAI-compatible).
 
 > **beta.189** - **Undo survives a crash**
 > - If the app is killed in the middle of an Undo, the next start finishes it or puts the fix

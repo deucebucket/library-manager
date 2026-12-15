@@ -64,6 +64,27 @@ _DISTINCTIVE_LETTERS = {
 }
 
 
+def has_language_evidence(text, language):
+    """True when a Latin-script title carries evidence of ``language``: one of
+    its function words, or a letter distinctive to it."""
+    language = _normalize(language)
+    if not text or not language:
+        return False
+    function_words = _TITLE_FUNCTION_WORDS.get(language)
+    if function_words:
+        found = set(re.findall(r"[^\W\d_]+", text.lower())) & function_words
+        if language != 'en':
+            # "Live and Let Die" is not German: a word that is also common English
+            # only counts next to a second function word.
+            ambiguous = found & _ENGLISH_LOOKALIKES
+            if found - ambiguous or len(ambiguous) >= 2:
+                return True
+        elif found:
+            return True
+    distinctive = _DISTINCTIVE_LETTERS.get(language)
+    return bool(distinctive and any(ch in distinctive for ch in text.lower()))
+
+
 def detect_title_language(text, preferred_language=None):
     """Return a title's language code, or None when the guess lacks evidence.
 
@@ -93,19 +114,7 @@ def detect_title_language(text, preferred_language=None):
         return detected
     if _has_non_latin_letters(text):
         return detected
-    function_words = _TITLE_FUNCTION_WORDS.get(detected)
-    if function_words:
-        found = set(re.findall(r"[^\W\d_]+", text.lower())) & function_words
-        if detected != 'en':
-            # "Live and Let Die" is not German: a word that is also common English
-            # only counts next to a second function word.
-            ambiguous = found & _ENGLISH_LOOKALIKES
-            if found - ambiguous or len(ambiguous) >= 2:
-                return detected
-        elif found:
-            return detected
-    distinctive = _DISTINCTIVE_LETTERS.get(detected)
-    if distinctive and any(ch in distinctive for ch in text.lower()):
+    if has_language_evidence(text, detected):
         return detected
     logger.debug(f"[LANG] Ignoring title language guess '{detected}' without evidence for {text!r}")
     return None
