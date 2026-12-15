@@ -6191,7 +6191,9 @@ def transcribe_audio_intro(file_path, duration_seconds=45, language=None):
                 if transcript and len(transcript) > 20:
                     spoken = getattr(info, 'language', None)
                     spoken_p = getattr(info, 'language_probability', None)
-                    spoken_note = f", spoken language {spoken} (p={spoken_p:.2f})" if spoken and spoken_p is not None else ""
+                    spoken_note = f", spoken language {spoken}" if spoken else ""
+                    if spoken and isinstance(spoken_p, (int, float)):
+                        spoken_note += f" (p={spoken_p:.2f})"
                     logger.info(f"[LAYER 1/AUDIO] Transcribed {len(transcript)} chars via whisper{spoken_note}")
                     return transcript
 

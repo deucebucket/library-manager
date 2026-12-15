@@ -62,6 +62,20 @@ try:
         check("German intro comes back as German text",
               text and 'Der letzte Wunsch' in text and 'Sapkowski' in text, f"got: {text!r}")
 
+        # Bot review: an info object without a numeric probability must not crash the log line.
+        real_transcribe = fake.transcribe
+
+        def odd_info(path, **kwargs):
+            segments, _ = real_transcribe(path, **kwargs)
+            return segments, SimpleNamespace(language='de', language_probability=None)
+        fake.transcribe = odd_info
+        text = app_module.transcribe_audio_intro(str(audio))
+        check("missing language probability doesn't break transcription", bool(text), f"got: {text!r}")
+        fake.transcribe = lambda path, **kw: (real_transcribe(path, **kw)[0], SimpleNamespace())
+        text = app_module.transcribe_audio_intro(str(audio))
+        check("info without a language attribute doesn't break transcription", bool(text), f"got: {text!r}")
+        fake.transcribe = real_transcribe
+
         text = app_module.transcribe_audio_intro(str(audio), language='de')
         check("a known language is passed through as a hint", fake.calls[-1].get('language') == 'de',
               f"got: {fake.calls[-1].get('language')!r}")
