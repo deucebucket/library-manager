@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.171--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.176--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,12 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.176** - **Verified Undo**
+> - History Undo now checks every file it moves back against SHA-256 hashes and records the
+>   result on the fix's transfer receipt, which then shows **Rolled Back**.
+> - If the check fails, or the database can't record the undo, the files are put back where
+>   the fix left them instead of ending up half-undone. The emptied author folder is removed.
 
 > **beta.169** - **Jellyfin 10.11 exact video verification**
 > - Replaces Jellyfin's removed provider-ID query with a bounded scan of only the
@@ -120,7 +126,7 @@ Audio and text provider chains are configurable. Metadata can come from BookDB/S
 - **Drastic changes require approval** - author swaps need manual review
 - **Garbage match filtering** - rejects unrelated, placeholder, and derivative-summary matches
 - **Undo any fix** - every completed move can be reverted when both paths pass safety checks
-- **Transfer receipts** - beta.161 records and verifies source/destination/rollback inventories with SHA-256 file hashes
+- **Transfer receipts** - beta.161 records and verifies source/destination/rollback inventories with SHA-256 file hashes; beta.176 makes History Undo a verified, receipted transfer too
 - **Structure reversal detection** - catches Metro 2033/Author patterns
 - **System folders ignored** - skips `metadata`, `cache`, `@eaDir`, etc.
 

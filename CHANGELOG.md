@@ -2,6 +2,17 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.176] - Unreleased
+
+### Fixed
+- **#321: History Undo is a verified, receipted transfer** - Undo inventories what it moves
+  back with SHA-256 hashes, moves it with the same no-overwrite, boundary-checked helper
+  apply's rollback uses, and requires the restored inventory to match. The result is
+  stored as the apply receipt's `rollback` inventory and digest, and the receipt shows
+  `rolled_back`. A mismatch or a failed database write puts the files back at the applied
+  location. The emptied author folder is now removed after a folder undo. Known gap: a hard
+  process kill between the move and the database commit is not yet reconciled at startup.
+
 ## [0.9.0-beta.171] - Unreleased
 
 ### Added
