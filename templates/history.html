@@ -151,6 +151,11 @@
                         </button>
                         {% endif %}
                         {% if h.status == 'pending_fix' %}
+                        {% if localize_language %}
+                        <button class="btn btn-sm btn-outline-info me-1" onclick="findLocalizedTitle({{ h.id }}, this, function() { location.reload(); })" title="Find official {{ localize_language }} title" aria-label="Find official {{ localize_language }} title">
+                            <i class="bi bi-translate"></i>
+                        </button>
+                        {% endif %}
                         <button class="btn btn-sm btn-success" onclick="applyFix({{ h.id }})" title="Apply fix" aria-label="Apply fix">
                             <i class="bi bi-check"></i>
                         </button>

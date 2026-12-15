@@ -110,7 +110,7 @@ For libraries with books in more than one language. All of this is opt-in - by d
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| Naming mode | `native` | `native` = book's own language, `preferred` = always your library language, `tagged` = preferred + language tag |
+| Naming mode | `native` | `native` = book's own title, `preferred` = translate button on pending fixes offers the official title in your language (you confirm; needs an AI provider), `tagged` = own title + language tag |
 | Add Language Tags | `false` | Master switch for language tags/folders |
 | Tag Format | `bracket_full` | `(Polish)`, `[pl]`, `Polish`, `_pl`, or `🇵🇱` (emoji flag) |
 | Tag Position | `after_title` | `after_title`, `before_title`, `subfolder` (`Author/Language/Title`), or `top_folder` (`Language/Author/Title`) |

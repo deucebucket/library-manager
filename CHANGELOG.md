@@ -2,6 +2,27 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.183] - Unreleased
+
+### Added
+- **#337: "Preferred" naming mode now finds official titles in your language** - The mode
+  promised translated titles but did nothing (its lookup function had no caller). Pending fixes
+  in Library and History now get a translate button. It asks for the book's **official
+  published** title in your preferred language and shows it for you to confirm. Only a
+  confirmed title changes the fix: its title and destination folder, in the book's own library.
+  That book is then locked against rescans. Nothing is renamed automatically. Answers are checked
+  before they are offered: they must differ from the current title, must not look like another
+  language, and must use your language's script.
+- The lookup has its own model slot (*Title lookup provider* / *Model* under Multi-Language
+  Naming), so it can run on a local Ollama or OpenAI-compatible server, or on a different key
+  than identification. Blank uses the text provider chain. Sources are pluggable, so a catalog
+  source such as Skaldleita can be tried first once it links works to their translations.
+
+### Changed
+- The "Tagged" mode is now labelled "Book's own title + language tag", which is what it always
+  did. English is allowed as a lookup target (an English-preferring user can look up
+  *The Name of the Wind* for *El nombre del viento*).
+
 ## [0.9.0-beta.181] - Unreleased
 
 ### Changed

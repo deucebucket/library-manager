@@ -103,7 +103,11 @@ DEFAULT_CONFIG = {
     # UI Theme - visual appearance
     "ui_theme": "default",  # "default" (blue/pink), "skaldleita" (gold/Norse)
     # Multi-language naming - how to name books based on their detected language
-    "multilang_naming_mode": "native",      # "native" = book's language, "preferred" = user's language, "tagged" = preferred + tag
+    # Issue #337: model slot for the official-title lookup ("Preferred" mode).
+    # Empty provider = use the text provider chain; empty model = that provider's model.
+    "localization_provider": "",            # "", "ollama", "openai_compatible", "gemini", "openrouter"
+    "localization_model": "",
+    "multilang_naming_mode": "native",      # "native" = book's own title; "preferred" = offer official title in preferred language on pending fixes (#337); "tagged" = own title + language tag
     "language_tag_enabled": False,          # Add language tag to folder names (e.g., "Title (Russian)")
     "language_tag_format": "bracket_full",  # "code" (_pl), "full" (Polish), "bracket_code" ([pl]), "bracket_full" ((Polish)), "emoji_flag" (🇵🇱)
     "language_tag_position": "after_title", # "after_title", "before_title", "subfolder", "top_folder"

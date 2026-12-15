@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.181"
+APP_VERSION = "0.9.0-beta.183"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -1178,6 +1178,45 @@ LANGUAGE_NAMES = {
 }
 
 
+# Issue #337: the official-title lookup has its own model slot, so it can run on
+# a local model (Ollama, llama.cpp) or a different key than identification.
+LOCALIZATION_PROVIDERS = ('ollama', 'openai_compatible', 'gemini', 'openrouter')
+_PROVIDER_MODEL_KEYS = {
+    'ollama': 'ollama_model', 'openai_compatible': 'openai_compatible_model',
+    'gemini': 'gemini_model', 'openrouter': 'openrouter_model',
+}
+_PROVIDER_KEY_REQUIRED = {'gemini': 'gemini_api_key', 'openrouter': 'openrouter_api_key'}
+
+
+def _localization_provider_configs(config):
+    """Yield (provider, config) pairs to try for the localized-title lookup.
+
+    ``localization_provider`` picks one provider (with ``localization_model``
+    overriding that provider's model); empty means the text provider chain.
+    Cloud providers without a key are skipped.
+    """
+    chosen = (config.get('localization_provider') or '').strip().lower()
+    if chosen in LOCALIZATION_PROVIDERS:
+        chain = [chosen]
+    else:
+        chain = list(config.get('text_provider_chain') or ['gemini', 'openrouter'])
+        primary = (config.get('ai_provider') or '').strip().lower()
+        if primary and primary not in chain:
+            chain.insert(0, primary)
+    model = (config.get('localization_model') or '').strip()
+    for provider in chain:
+        provider = str(provider).strip().lower()
+        if provider not in LOCALIZATION_PROVIDERS:
+            continue
+        key = _PROVIDER_KEY_REQUIRED.get(provider)
+        if key and not config.get(key):
+            continue
+        provider_config = dict(config)
+        if model and chosen == provider:
+            provider_config[_PROVIDER_MODEL_KEYS[provider]] = model
+        yield provider, provider_config
+
+
 def get_localized_title_via_ai(title, author, target_language, config):
     """
     Ask AI to find the official localized title of a book.
@@ -1192,8 +1231,8 @@ def get_localized_title_via_ai(title, author, target_language, config):
     Returns:
         dict with localized_title and is_translation, or None on failure
     """
-    if not target_language or target_language == 'en':
-        return None  # No translation needed
+    if not target_language:
+        return None
 
     lang_name = LANGUAGE_NAMES.get(target_language, target_language)
 
@@ -1216,26 +1255,24 @@ Return JSON only:
 
 If you're not certain, return: {{"localized_title": "{title}", "is_translation": false, "notes": "no official translation found"}}"""
 
-    provider = config.get('ai_provider', 'openrouter')
-
-    try:
-        if provider == 'ollama':
-            result = _call_ollama_simple(prompt, config)
-        elif provider == 'openai_compatible':
-            result = _call_openai_compatible_simple(prompt, config)
-        elif provider == 'gemini' and config.get('gemini_api_key'):
-            result = _call_gemini_simple(prompt, config)
-        elif config.get('openrouter_api_key'):
-            result = call_openrouter_simple(prompt, config)
-        else:
-            return None
-
-        if result and result.get('localized_title'):
-            logger.info(f"AI localization: '{title}' -> '{result['localized_title']}' ({lang_name})")
+    for provider, provider_config in _localization_provider_configs(config):
+        try:
+            if provider == 'ollama':
+                result = _call_ollama_simple(prompt, provider_config)
+            elif provider == 'openai_compatible':
+                result = _call_openai_compatible_simple(prompt, provider_config)
+            elif provider == 'gemini':
+                result = _call_gemini_simple(prompt, provider_config)
+            elif provider == 'openrouter':
+                result = call_openrouter_simple(prompt, provider_config)
+            else:
+                continue
+        except Exception as e:
+            logger.debug(f"AI localization via {provider} failed: {e}")
+            continue
+        if isinstance(result, dict) and result.get('localized_title'):
+            logger.info(f"AI localization via {provider}: '{title}' -> '{result['localized_title']}' ({lang_name})")
             return result
-    except Exception as e:
-        logger.debug(f"AI localization failed: {e}")
-
     return None
 
 
@@ -7929,7 +7966,10 @@ def history_page():
 
     total_pages = (total + per_page - 1) // per_page
 
+    _hist_config = load_config()
+    _localize_lang = _localized_title_target(_hist_config)
     return render_template('history.html',
+                          localize_language=LANGUAGE_NAMES.get(_localize_lang, _localize_lang) if _localize_lang else None,
                           history_items=history_items,
                           page=page,
                           total_pages=total_pages,
@@ -8012,6 +8052,9 @@ def settings_page():
         config['detect_language_from_audio'] = 'detect_language_from_audio' in request.form
         # Multi-language naming settings
         config['multilang_naming_mode'] = request.form.get('multilang_naming_mode', 'native')
+        _loc_provider = request.form.get('localization_provider', '').strip().lower()
+        config['localization_provider'] = _loc_provider if _loc_provider in LOCALIZATION_PROVIDERS else ''
+        config['localization_model'] = request.form.get('localization_model', '').strip()[:200]
         config['language_tag_enabled'] = 'language_tag_enabled' in request.form
         config['language_tag_format'] = request.form.get('language_tag_format', 'bracket_full')
         config['language_tag_position'] = request.form.get('language_tag_position', 'after_title')
@@ -9273,6 +9316,145 @@ def _discard_rejected_identity(c, history_row):
     c.execute('''UPDATE books SET current_author = ?, current_title = ?, profile = ?, confidence = 0
                  WHERE id = ?''',
               (history_row['old_author'], history_row['old_title'], profile_json, book_id))
+
+
+# ============== OFFICIAL LOCALIZED TITLES (Issue #337) ==============
+
+def _localized_title_target(config):
+    """The language to offer official titles in, or None when the mode is off."""
+    if config.get('multilang_naming_mode', 'native') != 'preferred':
+        return None
+    return (config.get('preferred_language') or 'en').strip().lower() or None
+
+
+def _lookup_localized_title(title, author, language, config):
+    from library_manager.utils.title_localization import find_localized_title
+    return find_localized_title(title, author, language, config,
+                                sources=[('ai', get_localized_title_via_ai)])
+
+
+def _library_root_for(old_path, source_type, config):
+    """Library root a book belongs to (same rules as /api/edit_book)."""
+    if source_type == 'watch_folder':
+        output_folder = (config.get('watch_output_folder') or '').strip()
+        if output_folder:
+            return Path(output_folder)
+        if config.get('library_paths'):
+            return Path(config['library_paths'][0])
+        return None
+    old_resolved = Path(old_path).resolve()
+    for lp in config.get('library_paths', []):
+        lp_path = Path(lp).resolve()
+        try:
+            old_resolved.relative_to(lp_path)
+            return lp_path
+        except ValueError:
+            continue
+    old_p = Path(old_path)
+    return old_p.parent if old_p.is_file() else old_p.parent.parent
+
+
+def _pending_fix_for_localization(c, history_id):
+    c.execute('''SELECT h.*, b.path AS book_path, b.source_type, b.profile
+                 FROM history h JOIN books b ON h.book_id = b.id
+                 WHERE h.id = ?''', (history_id,))
+    return c.fetchone()
+
+
+@app.route('/api/localized_title/<int:history_id>', methods=['POST'])
+def api_localized_title(history_id):
+    """Look up the official title of a pending fix in the preferred language.
+
+    Only a suggestion: nothing changes until the user confirms it through
+    /api/localized_title/<id>/use.
+    """
+    config = load_config()
+    language = _localized_title_target(config)
+    if not language:
+        return jsonify({'success': False, 'error': 'Official titles are offered only in the "Preferred" multi-language naming mode'}), 409
+    conn = get_db()
+    try:
+        row = _pending_fix_for_localization(conn.cursor(), history_id)
+    finally:
+        conn.close()
+    if not row:
+        return jsonify({'success': False, 'error': 'Fix not found'}), 404
+    if row['status'] != 'pending_fix':
+        return jsonify({'success': False, 'error': 'Only pending fixes can be retitled'}), 409
+    title = row['new_title'] or row['old_title']
+    author = row['new_author'] or row['old_author']
+    lang_name = LANGUAGE_NAMES.get(language, language)
+    if detect_title_language(title, language) == language:
+        return jsonify({'success': True, 'title': None, 'language': language, 'language_name': lang_name,
+                        'message': f"'{title}' already looks {lang_name}"})
+    result = _lookup_localized_title(title, author, language, config)
+    if not result.get('title'):
+        reason = result.get('reason', 'not_found')
+        if reason == 'no_source':
+            message = 'No AI provider answered. Set one up in Settings, or edit the title by hand.'
+        else:
+            message = f"No official {lang_name} title found for '{title}'"
+        return jsonify({'success': True, 'title': None, 'language': language, 'language_name': lang_name,
+                        'reason': reason, 'message': message})
+    return jsonify({'success': True, 'title': result['title'], 'current_title': title,
+                    'language': language, 'language_name': lang_name,
+                    'source': result.get('source'), 'notes': result.get('notes', '')})
+
+
+@app.route('/api/localized_title/<int:history_id>/use', methods=['POST'])
+def api_use_localized_title(history_id):
+    """Replace a pending fix's title with the confirmed official localized title.
+
+    The title must be the one the lookup offered (served from its cache), so
+    this cannot be used to set arbitrary titles; /api/edit_book does that.
+    """
+    data = request.get_json(silent=True) or {}
+    wanted = (data.get('title') or '').strip()
+    config = load_config()
+    language = _localized_title_target(config)
+    if not language:
+        return jsonify({'success': False, 'error': 'Official titles are offered only in the "Preferred" multi-language naming mode'}), 409
+    conn = get_db()
+    c = conn.cursor()
+    try:
+        row = _pending_fix_for_localization(c, history_id)
+        if not row:
+            return jsonify({'success': False, 'error': 'Fix not found'}), 404
+        if row['status'] != 'pending_fix':
+            return jsonify({'success': False, 'error': 'Only pending fixes can be retitled'}), 409
+        title = row['new_title'] or row['old_title']
+        author = row['new_author'] or row['old_author']
+        offered = _lookup_localized_title(title, author, language, config).get('title')
+        if not wanted or wanted != offered:
+            return jsonify({'success': False, 'error': 'That title was not offered for this book; look it up again'}), 409
+
+        old_path = row['old_path'] or row['book_path']
+        lib_path = _library_root_for(old_path, row['source_type'] or 'library', config)
+        if lib_path is None:
+            return jsonify({'success': False, 'error': 'No output folder configured for watch folder items'}), 409
+        profile = row['profile']
+        new_path = build_new_path(
+            lib_path, author, wanted,
+            series=row['new_series'] or None, series_num=row['new_series_num'] or None,
+            narrator=row['new_narrator'] or None, year=row['new_year'] or None,
+            edition=row['new_edition'] or None, variant=row['new_variant'] or None,
+            language_code=language, asin=_extract_book_id(profile),
+            ripper=_resolve_ripper_tag(str(old_path), profile, config), config=config)
+        if new_path is None:
+            return jsonify({'success': False, 'error': 'Could not build a valid path for that title'}), 409
+
+        c.execute("UPDATE history SET new_title = ?, new_path = ? WHERE id = ? AND status = 'pending_fix'",
+                  (wanted, str(new_path), history_id))
+        if c.rowcount != 1:
+            conn.rollback()
+            return jsonify({'success': False, 'error': 'The fix changed while retitling; reload and try again'}), 409
+        # The user chose this title: lock the book so a rescan doesn't replace it.
+        c.execute('UPDATE books SET user_locked = 1 WHERE id = ?', (row['book_id'],))
+        conn.commit()
+        logger.info(f"[LOCALIZE] Fix {history_id}: '{title}' -> '{wanted}' ({language}), confirmed by user")
+        return jsonify({'success': True, 'title': wanted, 'new_path': str(new_path)})
+    finally:
+        conn.close()
 
 
 @app.route('/api/reject_fix/<int:history_id>', methods=['POST'])
@@ -11273,8 +11455,10 @@ def api_library():
 def library_page():
     """Unified library view - the main page."""
     config = load_config()
+    _localize_lang = _localized_title_target(config)
     return render_template('library.html',
                           config=config,
+                          localize_language=LANGUAGE_NAMES.get(_localize_lang, _localize_lang) if _localize_lang else None,
                           worker_running=is_worker_running())
 
 
