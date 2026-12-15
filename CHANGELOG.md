@@ -2,7 +2,7 @@
 
 All notable changes to Library Manager will be documented in this file.
 
-## [0.9.0-beta.187] - Unreleased
+## [0.9.0-beta.189] - Unreleased
 
 ### Fixed
 - **#327: An Undo cut short by a crash is finished or reversed at startup** - History Undo now
@@ -12,6 +12,15 @@ All notable changes to Library Manager will be documented in this file.
   match the recorded inventory means the undo is completed; anything else (both paths, neither, or
   changed content) is flagged for manual recovery and nothing is deleted. A second Undo on a fix
   that is already being undone is refused.
+
+## [0.9.0-beta.188] - Unreleased
+
+### Changed
+- **#347: Skaldleita's spoken-language result, with an explicit trust rule** - Skaldleita now
+  reports the language it heard (and, from its local fallback, a probability). A detection scored
+  0.80 or higher is used as-is; an unscored one (the usual case) is checked by LM's own audio
+  detection when enabled, otherwise preferred over a title-text guess. Before, any language that
+  came back with an identification skipped LM's own check outright.
 
 ## [0.9.0-beta.185] - Unreleased
 
