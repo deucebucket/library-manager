@@ -578,14 +578,14 @@ function getActions(item) {
     // Edit button for any item with a book_id (can edit metadata and lock)
     if (item.book_id) {
         html += `
-            <button class="btn btn-outline-primary btn-sm action-btn me-1" onclick="editBook(${item.book_id}, '${escapeHtml(item.author || '')}', '${escapeHtml(item.title || '')}')" title="Edit & Lock">
+            <button class="btn btn-outline-primary btn-sm action-btn me-1" onclick="editBook(${item.book_id}, ${jsArg(item.author || '')}, ${jsArg(item.title || '')})" title="Edit & Lock" aria-label="Edit & Lock">
                 <i class="bi bi-pencil"></i>
             </button>
         `;
         // Unlock button if locked
         if (item.user_locked) {
             html += `
-                <button class="btn btn-outline-warning btn-sm action-btn me-1" onclick="unlockBook(${item.book_id})" title="Unlock">
+                <button class="btn btn-outline-warning btn-sm action-btn me-1" onclick="unlockBook(${item.book_id})" title="Unlock" aria-label="Unlock">
                     <i class="bi bi-unlock"></i>
                 </button>
             `;
@@ -594,46 +594,46 @@ function getActions(item) {
 
     if (item.type === 'pending_fix') {
         html += `
-            <button class="btn btn-success btn-sm action-btn" onclick="applyFix(${item.id})" title="Apply">
+            <button class="btn btn-success btn-sm action-btn" onclick="applyFix(${item.id})" title="Apply" aria-label="Apply">
                 <i class="bi bi-check"></i>
             </button>
-            <button class="btn btn-danger btn-sm action-btn" onclick="rejectFix(${item.id})" title="Reject">
+            <button class="btn btn-danger btn-sm action-btn" onclick="rejectFix(${item.id})" title="Reject" aria-label="Reject">
                 <i class="bi bi-x"></i>
             </button>
         `;
     } else if (item.type === 'orphan') {
         html += `
-            <button class="btn btn-primary btn-sm action-btn" onclick="editOrphan('${escapeHtml(item.author)}', '${escapeHtml(item.title)}', '${escapeHtml(item.author_path)}', ${JSON.stringify(item.files).replace(/"/g, '&quot;')})" title="Edit">
+            <button class="btn btn-primary btn-sm action-btn" onclick="editOrphan(${jsArg(item.author || '')}, ${jsArg(item.title || '')}, ${jsArg(item.author_path || '')}, ${jsArg(item.files)})" title="Edit" aria-label="Edit">
                 <i class="bi bi-pencil"></i>
             </button>
             ${item.title !== 'Unknown Album' ? `
-            <button class="btn btn-success btn-sm action-btn" onclick="quickOrganize('${escapeHtml(item.author_path)}', '${escapeHtml(item.title)}', ${JSON.stringify(item.files).replace(/"/g, '&quot;')})" title="Organize">
+            <button class="btn btn-success btn-sm action-btn" onclick="quickOrganize(${jsArg(item.author_path || '')}, ${jsArg(item.title || '')}, ${jsArg(item.files)})" title="Organize" aria-label="Organize">
                 <i class="bi bi-folder-plus"></i>
             </button>
             ` : ''}
         `;
     } else if (item.type === 'fixed' && item.old_path !== item.new_path) {
         html += `
-            <button class="btn btn-outline-warning btn-sm action-btn" onclick="undoFix(${item.id})" title="Undo">
+            <button class="btn btn-outline-warning btn-sm action-btn" onclick="undoFix(${item.id})" title="Undo" aria-label="Undo">
                 <i class="bi bi-arrow-counterclockwise"></i>
             </button>
         `;
     } else if (item.type === 'error' || item.status === 'duplicate') {
         html += `
-            <button class="btn btn-outline-danger btn-sm action-btn" onclick="dismissError(${item.id})" title="Dismiss">
+            <button class="btn btn-outline-danger btn-sm action-btn" onclick="dismissError(${item.id})" title="Dismiss" aria-label="Dismiss">
                 <i class="bi bi-trash"></i>
             </button>
         `;
         if (item.status === 'duplicate') {
             html = `
-                <button class="btn btn-danger btn-sm action-btn" onclick="removeDuplicate(${item.id})" title="Remove Duplicate">
+                <button class="btn btn-danger btn-sm action-btn" onclick="removeDuplicate(${item.id})" title="Remove Duplicate" aria-label="Remove Duplicate">
                     <i class="bi bi-trash-fill"></i>
                 </button>
             ` + html;
         }
     } else if (item.type === 'queue') {
         html += `
-            <button class="btn btn-outline-danger btn-sm action-btn" onclick="removeFromQueue(${item.id})" title="Remove">
+            <button class="btn btn-outline-danger btn-sm action-btn" onclick="removeFromQueue(${item.id})" title="Remove" aria-label="Remove">
                 <i class="bi bi-x"></i>
             </button>
         `;
@@ -642,7 +642,7 @@ function getActions(item) {
     // Add "Remove from library" for verified items that have a book_id
     if (item.book_id && (item.type === 'verified' || item.status === 'verified')) {
         html += `
-            <button class="btn btn-outline-secondary btn-sm action-btn ms-1" onclick="removeBook(${item.book_id})" title="Remove from library (keeps files)">
+            <button class="btn btn-outline-secondary btn-sm action-btn ms-1" onclick="removeBook(${item.book_id})" title="Remove from library (keeps files)" aria-label="Remove from library (keeps files)">
                 <i class="bi bi-x-lg"></i>
             </button>
         `;

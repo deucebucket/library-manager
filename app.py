@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.171"
+APP_VERSION = "0.9.0-beta.179"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -9704,7 +9704,8 @@ def api_undo(history_id):
                 tags_restored = True
                 tags_message = f" Tags restored for {restore_result['files_restored']} file(s)."
                 logger.info(f"Undo: Restored tags for {restore_result['files_restored']} files")
-            elif restore_result.get('error'):
+            elif restore_result.get('error') and not restore_result.get('no_sidecar'):
+                # No sidecar means LM never rewrote these tags: nothing to restore.
                 tags_message = f" (Tag restore note: {restore_result['error']})"
         except Exception as tag_err:
             logger.warning(f"Could not restore tags during undo: {tag_err}")
@@ -9742,7 +9743,7 @@ def api_undo(history_id):
 
         return jsonify({
             'success': True,
-            'message': f"Undone! Renamed back to: {record['old_author']} / {record['old_title']}{tags_message}",
+            'message': f"Undone! Renamed back to: {record['old_author'] or 'Unknown author'} / {record['old_title']}{tags_message}",
             'tags_restored': tags_restored
         })
 
@@ -10415,17 +10416,14 @@ def api_recent_activity():
         confidence = profile_data.get('overall_confidence', 0)
         author = row['current_author'] or ''
 
-        # Format book number (B1, B2, etc.) - strip .0 from whole numbers
+        # Series position for the "#" column - strip .0 from whole numbers (4.0 -> 4)
         book_num_str = ''
         if series_num:
             try:
                 num = float(series_num)
-                if num == int(num):
-                    book_num_str = f"B{int(num)}"
-                else:
-                    book_num_str = f"B{series_num}"
-            except (ValueError, TypeError):
-                book_num_str = f"B{series_num}"
+                book_num_str = str(int(num)) if num == int(num) else str(series_num)
+            except (ValueError, TypeError, OverflowError):
+                book_num_str = str(series_num)
 
         # Check if author-narrated (compare normalized names)
         is_author_narrated = False

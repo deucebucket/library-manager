@@ -586,9 +586,9 @@ function refreshDashboard() {
                                 <td><small class="text-muted">${time}</small></td>
                                 <td title="${escapeHtml(item.author)}" class="text-success">${escapeHtml(item.author)}</td>
                                 <td title="${escapeHtml(item.title)}" class="text-warning">${escapeHtml(item.title)}</td>
-                                <td title="${escapeHtml(item.narrator || '-')}" class="${narratorClass}">${narratorDisplay}</td>
+                                <td title="${escapeHtml(item.narrator || '-')}" class="${narratorClass}">${escapeHtml(narratorDisplay)}</td>
                                 <td title="${escapeHtml(seriesStr)}" class="${item.series ? 'text-info' : 'text-muted'}">${escapeHtml(seriesStr)}</td>
-                                <td class="${item.book_num ? 'text-warning' : 'text-muted'}">${bookNum}</td>
+                                <td class="${item.book_num ? 'text-warning' : 'text-muted'}">${escapeHtml(bookNum)}</td>
                                 <td><small>${item.status_display}</small></td>
                             </tr>
                         `;
