@@ -98,6 +98,7 @@ jobs:
           python test-env/test-undo-interrupted.py
 
           python test-env/test-first-audio-file.py
+          python test-env/test-rate-limit-audio-id.py
 
   version-check:
     runs-on: ubuntu-latest

@@ -2,6 +2,20 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.194] - Unreleased
+
+### Fixed
+- **#358: A Skaldleita rate limit no longer skips audio identification for good** - A `429`
+  from Skaldleita looked exactly like "no identification", so Layer 1 moved every waiting book
+  to Layer 2, and none of them were ever sent for audio ID again, even after the limit
+  cleared. With the 300-requests/hour key, most of a large library lost the one layer that can
+  identify a book with a meaningless folder name. The Skaldleita call now says when it couldn't
+  answer (rate limited, server error, timeout, unreachable). Layer 1 keeps those books, pauses
+  audio ID until `Retry-After` has passed (no further calls in the meantime), and then carries
+  on where it stopped. A configured local transcriber is still used while Skaldleita is
+  rate-limited. A real outage moves a book on after 3 tries, so an install that can't reach
+  Skaldleita still gets the other layers.
+
 ## [0.9.0-beta.192] - 2026-12-15
 
 ### Fixed
