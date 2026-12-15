@@ -16,13 +16,32 @@ All notable changes to Library Manager will be documented in this file.
   rate-limited. A real outage moves a book on after 3 tries, so an install that can't reach
   Skaldleita still gets the other layers.
 - **#364: Audio identification polls far less and stops at a rate limit** - After uploading a
-  clip, LM polled the job every 2 seconds, and Skaldleita counts each poll against the key's
-  hourly limit: 10-19 polls per book used up a 300/hour key after about 30 books. A `429` on a
+  clip, LM polled the job every 2 seconds, and Skaldleita counted each poll against the key's
+  hourly limit: 10-19 polls per book used up a 300/hour key after about 30 books (Skaldleita
+  now counts ticket polls separately). A `429` on a
   poll was ignored, so LM polled the same job up to 150 more times. Polls now wait for the
   server's estimate, then back off (5, 8, 13, then 15 s) or follow the `Retry-After` Skaldleita
   sends on a running job (2-30 s), which is about 4 polls for a typical
   book. A `429` on a poll pauses audio ID the same way as #358, and 5 failed polls in a row end
   the attempt instead of 150.
+
+
+## [0.9.0-beta.193] - Unreleased
+
+### Fixed
+- **#360: Skaldleita's transcript-only guesses are no longer proposed as fixes** - When
+  Skaldleita had no catalog match it still parsed the spoken intro, and Layer 1 stored that
+  parse as a pending fix. The titles were often right, but the "authors" were usually the
+  narrator (`Sean Mangan - Hammer of God`, `Marin Ireland - Anxious People`), misheard
+  (`Aaron Hunter`), or junk (`One Onto The Filthy Grass - null`). Such a guess now becomes an
+  answer only when the catalog has the same title *and* the catalog's author is backed by
+  something independent: the guess shares a name with it, the folder name contains the
+  surname (squashed names included), or the spoken intro says it. The answer uses the
+  catalog's author, title and series at medium confidence. Anything else is kept only as a
+  hint for later layers, and no fix is proposed.
+- **#360: Placeholder values are dropped** - `null`, `N/A`, `Unknown`, `none` and empty
+  strings from Skaldleita are discarded for author, title and narrator, so they can never
+  become a folder name.
 
 ## [0.9.0-beta.192] - 2026-12-15
 

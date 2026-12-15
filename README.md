@@ -19,8 +19,13 @@
 > **beta.194** (develop) - **Rate limits no longer cost books their audio ID**
 > - When Skaldleita says "slow down", books wait for audio identification and pick up
 >   where they stopped, instead of skipping it for good.
->   Audio identification also checks on each upload about 4 times instead of 10-19, so a
->   Skaldleita key's hourly limit covers several times more books.
+>   Audio identification also checks on each upload about 4 times instead of 10-19, and
+>   stops at a rate limit instead of checking the same upload up to 150 more times.
+
+> **beta.193** (develop) - **No more narrators filed as authors from a guessed intro**
+> - When Skaldleita can't find a book and only guesses from the spoken intro, the guess is
+>   checked against the catalog first. The book is proposed only when something else backs
+>   the author; otherwise nothing is proposed. `null` and `Unknown` never become names.
 
 > **Release beta.192 (2026-12-15)** - **First `main` / `:latest` release since beta.157**
 > - **If you run `:latest`, update.** Since August, Skaldleita only accepts Library Manager

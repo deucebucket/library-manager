@@ -6424,7 +6424,9 @@ def process_layer_1_audio(config, limit=None):
         update_processing_status=update_status,
         detect_audio_language=detect_audio_language,
         set_current_book=set_book,
-        limit=limit
+        limit=limit,
+        # Issue #360: lets Layer 1 check a transcript-only guess against the catalog
+        search_catalog=lambda title, author: search_bookdb(title, author=author, config=config),
     )
 
 
