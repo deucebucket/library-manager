@@ -61,7 +61,7 @@ It cross-references multiple book databases, then uses AI to verify the best mat
 
 ### What is a transfer receipt?
 
-Beta.161 develop builds create a durable source inventory with file sizes/types and SHA-256 hashes, verify the destination inventory, and record rollback status. History exposes the receipt and inventory modal. This improves auditability but is not a replacement for independent filesystem and hardware backups.
+Beta.161 develop builds create a durable source inventory with file sizes/types and SHA-256 hashes, verify the destination inventory, and record rollback status. History exposes the receipt and inventory modal. From beta.176, History Undo is verified the same way: it inventories the files it moves back, refuses to overwrite either side, puts the files back if the restored inventory does not match, and records the restored inventory on the original receipt, which then shows **Rolled Back**. This improves auditability but is not a replacement for independent filesystem and hardware backups.
 
 ### How does verified pre-sort avoid losing files?
 

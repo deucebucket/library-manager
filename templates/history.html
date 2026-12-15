@@ -75,14 +75,14 @@
                 <tr>
                     <td><small>{{ h.fixed_at[5:16] }}</small></td>
                     <td title="{{ h.old_path }}">
-                        <strong class="text-danger">{{ h.old_author }}</strong><br>
+                        <strong class="{{ 'text-danger' if h.old_author else 'text-muted fst-italic' }}">{{ h.old_author or 'Unknown author' }}</strong><br>
                         <small class="text-muted">{{ h.old_title }}</small>
                     </td>
                     <td><i class="bi bi-arrow-right text-info"></i></td>
                     <td title="{{ h.new_path or '' }}">
                         {% set path_parts = (h.new_path or '').split('/') %}
                         {% set rel_path = '/'.join(path_parts[-3:]) if path_parts|length >= 7 else '/'.join(path_parts[-2:]) %}
-                        <strong class="text-success">{{ h.new_author or h.old_author }}</strong><br>
+                        <strong class="text-success">{{ h.new_author or h.old_author or 'Unknown author' }}</strong><br>
                         <small class="text-info">{{ rel_path or h.new_title or 'N/A' }}</small>
                     </td>
                     <td>
@@ -137,46 +137,46 @@
                     </td>
                     <td>
                         <!-- Edit button - always available -->
-                        <button class="btn btn-sm btn-outline-primary me-1" onclick="editItem({{ h.id }}, {{ h.book_id }}, '{{ (h.new_author or h.old_author) | e }}', '{{ (h.new_title or h.old_title) | e }}')" title="Edit metadata">
+                        <button class="btn btn-sm btn-outline-primary me-1" onclick='editItem({{ h.id }}, {{ h.book_id }}, {{ (h.new_author or h.old_author or "") | tojson }}, {{ (h.new_title or h.old_title or "") | tojson }})' title="Edit metadata" aria-label="Edit metadata">
                             <i class="bi bi-pencil"></i>
                         </button>
                         {% if h.operation_id %}
-                        <button class="btn btn-sm btn-outline-info me-1" onclick="viewTransferReceipt({{ h.operation_id }})" title="View transfer receipt">
+                        <button class="btn btn-sm btn-outline-info me-1" onclick="viewTransferReceipt({{ h.operation_id }})" title="View transfer receipt" aria-label="View transfer receipt">
                             <i class="bi bi-receipt"></i>
                         </button>
                         {% endif %}
                         {% if h.user_locked %}
-                        <button class="btn btn-sm btn-outline-warning me-1" onclick="unlockBook({{ h.book_id }})" title="Unlock - allow system to re-process this book">
+                        <button class="btn btn-sm btn-outline-warning me-1" onclick="unlockBook({{ h.book_id }})" title="Unlock - allow system to re-process this book" aria-label="Unlock - allow system to re-process this book">
                             <i class="bi bi-unlock"></i>
                         </button>
                         {% endif %}
                         {% if h.status == 'pending_fix' %}
-                        <button class="btn btn-sm btn-success" onclick="applyFix({{ h.id }})" title="Apply fix">
+                        <button class="btn btn-sm btn-success" onclick="applyFix({{ h.id }})" title="Apply fix" aria-label="Apply fix">
                             <i class="bi bi-check"></i>
                         </button>
-                        <button class="btn btn-sm btn-danger" onclick="rejectFix({{ h.id }})" title="Reject - wrong fix">
+                        <button class="btn btn-sm btn-danger" onclick="rejectFix({{ h.id }})" title="Reject - wrong fix" aria-label="Reject - wrong fix">
                             <i class="bi bi-x"></i>
                         </button>
                         {% elif h.status == 'duplicate' %}
-                        <button class="btn btn-sm btn-danger" onclick="removeDuplicate({{ h.id }})" title="Remove duplicate - delete the misnamed copy">
+                        <button class="btn btn-sm btn-danger" onclick="removeDuplicate({{ h.id }})" title="Remove duplicate - delete the misnamed copy" aria-label="Remove duplicate - delete the misnamed copy">
                             <i class="bi bi-trash-fill"></i> Remove
                         </button>
-                        <button class="btn btn-sm btn-outline-secondary" onclick="dismissError({{ h.id }})" title="Dismiss - keep both copies">
+                        <button class="btn btn-sm btn-outline-secondary" onclick="dismissError({{ h.id }})" title="Dismiss - keep both copies" aria-label="Dismiss - keep both copies">
                             <i class="bi bi-x"></i>
                         </button>
                         {% elif h.status == 'corrupt_dest' %}
-                        <button class="btn btn-sm btn-success" onclick="replaceCorrupt({{ h.id }})" title="Replace corrupt destination with valid source">
+                        <button class="btn btn-sm btn-success" onclick="replaceCorrupt({{ h.id }})" title="Replace corrupt destination with valid source" aria-label="Replace corrupt destination with valid source">
                             <i class="bi bi-arrow-repeat"></i> Replace
                         </button>
-                        <button class="btn btn-sm btn-outline-secondary" onclick="dismissError({{ h.id }})" title="Dismiss - keep both">
+                        <button class="btn btn-sm btn-outline-secondary" onclick="dismissError({{ h.id }})" title="Dismiss - keep both" aria-label="Dismiss - keep both">
                             <i class="bi bi-x"></i>
                         </button>
                         {% elif h.status == 'error' %}
-                        <button class="btn btn-sm btn-outline-danger" onclick="dismissError({{ h.id }})" title="Dismiss - remove this entry">
+                        <button class="btn btn-sm btn-outline-danger" onclick="dismissError({{ h.id }})" title="Dismiss - remove this entry" aria-label="Dismiss - remove this entry">
                             <i class="bi bi-trash"></i>
                         </button>
                         {% elif h.status == 'fixed' and h.old_path != h.new_path %}
-                        <button class="btn btn-sm btn-outline-warning" onclick="undoFix({{ h.id }})" title="Undo - revert to original">
+                        <button class="btn btn-sm btn-outline-warning" onclick="undoFix({{ h.id }})" title="Undo - revert to original" aria-label="Undo - revert to original">
                             <i class="bi bi-arrow-counterclockwise"></i>
                         </button>
                         {% endif %}

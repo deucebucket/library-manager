@@ -19,6 +19,16 @@ function escapeHtml(text) {
 }
 
 /**
+ * Encode a value as a JavaScript literal for an inline onclick="..." attribute.
+ * The browser HTML-decodes attribute values before running them, so quoting
+ * with '${escapeHtml(x)}' breaks on any apostrophe (#323). JSON is a valid JS
+ * literal, and escaping it keeps the attribute intact.
+ */
+function jsArg(value) {
+    return escapeHtml(JSON.stringify(value === undefined ? null : value));
+}
+
+/**
  * Show a toast notification.
  * @param {string} message - Message to display
  * @param {string} [type='info'] - One of: success, danger, info, warning
