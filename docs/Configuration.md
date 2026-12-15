@@ -66,10 +66,10 @@ When Skaldleita supplies its dedicated `skaldleita_book_id`, development builds
 retain it in the book profile separately from the existing ASIN/ISBN `book_id`.
 The accompanying `skaldleita_source_url` identifies the configured server; numeric
 IDs from different servers must not be treated as the same book. Older profiles
-without this explicit provenance remain unmapped. The unreleased corrections
+without this explicit provenance remain unmapped. The corrections
 client (#205) uses this identity for its opt-in review workflow. Receiving and
 automatic application are disabled by default; enabling them requires a compatible
-deployed corrections feed. See [Metadata corrections](#metadata-corrections-unreleased)
+deployed corrections feed. See [Metadata corrections](#metadata-corrections-opt-in)
 for matching limits, review, and checkpoint behavior.
 
 ### Self-Hosted AI
@@ -193,7 +193,7 @@ Settings are stored in:
 
 For Docker, these are stored in the `/data` volume.
 
-## Metadata corrections (unreleased)
+## Metadata corrections (opt-in)
 
 Under **Settings → Integrations**, `receive_corrections` opts into Skaldleita
 correction checks at startup and every 24 hours. It defaults to `false`.
@@ -225,7 +225,7 @@ and begins a separate local feed generation. A malformed request or temporary
 failure never silently clears the checkpoint. Metadata receipts are distinct
 from filesystem transfer/Undo receipts; this page does not provide file Undo.
 
-These screenshots show the unreleased beta.171 client with synthetic audiobooks
+These screenshots show the beta.171 client with synthetic audiobooks
 and the pinned backend contract fixture, not a production corrections rollout.
 
 ![Corrections opt-in settings](images/corrections-settings.png)
