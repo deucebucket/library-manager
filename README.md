@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.189--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.192--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,11 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.192** - **Audio ID hears the start of the book**
+> - Multi-file books were identified from a random chapter instead of the opening, where the
+>   narrator says the title and author. Now the first file is used, and `[bracketed]` folder
+>   names no longer hide a book's audio.
 
 > **beta.189** - **Undo survives a crash**
 > - If the app is killed in the middle of an Undo, the next start finishes it or puts the fix

@@ -97,6 +97,8 @@ jobs:
 
           python test-env/test-undo-interrupted.py
 
+          python test-env/test-first-audio-file.py
+
   version-check:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
