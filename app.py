@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.193"
+APP_VERSION = "0.9.0-beta.194"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -2154,6 +2154,13 @@ def call_audio_provider_chain(audio_file, config, mode='credits', duration=90):
                         logger.warning("[AUDIO CHAIN] Skaldleita denied this client [%s]; not retrying",
                                        denial.get('code', 'invalid_client'))
                         break
+                    if result and result.get('sl_unavailable'):
+                        # Issue #358: Skaldleita couldn't answer right now
+                        if result['sl_unavailable'] == 'rate_limited':
+                            logger.info("[AUDIO CHAIN] Skaldleita rate-limited; not retrying now")
+                            result = None
+                            break
+                        result = None
                     if result and result.get('title'):
                         logger.info(f"[AUDIO CHAIN] Success with bookdb: {result.get('author')} - {result.get('title')}")
                         # Contribute fingerprint - BookDB Whisper ID is different from fingerprint

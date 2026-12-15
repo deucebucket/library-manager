@@ -2,6 +2,30 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.194] - Unreleased
+
+### Fixed
+- **#358: A Skaldleita rate limit no longer skips audio identification for good** - A `429`
+  from Skaldleita looked exactly like "no identification", so Layer 1 moved every waiting book
+  to Layer 2, and none of them were ever sent for audio ID again, even after the limit
+  cleared. With the 300-requests/hour key, most of a large library lost the one layer that can
+  identify a book with a meaningless folder name. The Skaldleita call now says when it couldn't
+  answer (rate limited, server error, timeout, unreachable). Layer 1 keeps those books, pauses
+  audio ID until `Retry-After` has passed (no further calls in the meantime), and then carries
+  on where it stopped. A configured local transcriber is still used while Skaldleita is
+  rate-limited. A real outage moves a book on after 3 tries, so an install that can't reach
+  Skaldleita still gets the other layers.
+- **#364: Audio identification polls far less and stops at a rate limit** - After uploading a
+  clip, LM polled the job every 2 seconds, and Skaldleita counted each poll against the key's
+  hourly limit: 10-19 polls per book used up a 300/hour key after about 30 books (Skaldleita
+  now counts ticket polls separately). A `429` on a
+  poll was ignored, so LM polled the same job up to 150 more times. Polls now wait for the
+  server's estimate, then back off (5, 8, 13, then 15 s) or follow the `Retry-After` Skaldleita
+  sends on a running job (2-30 s), which is about 4 polls for a typical
+  book. A `429` on a poll pauses audio ID the same way as #358, and 5 failed polls in a row end
+  the attempt instead of 150.
+
+
 ## [0.9.0-beta.193] - Unreleased
 
 ### Fixed

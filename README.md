@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.193--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.194--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,12 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.194** (develop) - **Rate limits no longer cost books their audio ID**
+> - When Skaldleita says "slow down", books wait for audio identification and pick up
+>   where they stopped, instead of skipping it for good.
+>   Audio identification also checks on each upload about 4 times instead of 10-19, and
+>   stops at a rate limit instead of checking the same upload up to 150 more times.
 
 > **beta.193** (develop) - **No more narrators filed as authors from a guessed intro**
 > - When Skaldleita can't find a book and only guesses from the spoken intro, the guess is

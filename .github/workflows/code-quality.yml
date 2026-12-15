@@ -99,6 +99,7 @@ jobs:
 
           python test-env/test-first-audio-file.py
           python test-env/test-transcript-guess.py
+          python test-env/test-rate-limit-audio-id.py
 
   version-check:
     runs-on: ubuntu-latest
