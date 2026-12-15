@@ -4710,9 +4710,16 @@ def analyze_author(author):
 
     author_words = author.lower().split()
 
-    # Issue #322: a person's name never starts with an article. "The Witcher" or
-    # "A Song" as the author folder is a series or title one level too high.
-    if len(author_words) >= 2 and author_words[0] in ('the', 'a', 'an'):
+    # Issue #322: a person's name never starts with "The". "The Witcher" as the
+    # author folder is a series or title one level too high. Corporate authors
+    # ("The Great Courses", "The Arbinger Institute") are real and left alone;
+    # "A"/"An" are skipped because they're also initials and given names ("An Lu").
+    corporate_author_words = {'institute', 'courses', 'company', 'society', 'foundation', 'group',
+                              'press', 'editors', 'staff', 'team', 'players', 'theatre', 'theater',
+                              'collective', 'project', 'university', 'college', 'school', 'council',
+                              'association', 'committee', 'museum', 'library', 'economist', 'times'}
+    if (len(author_words) >= 2 and author_words[0] == 'the'
+            and not corporate_author_words & set(author_words[1:])):
         issues.append("author_starts_with_article")
 
     # Check if it structurally looks like a name

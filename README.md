@@ -18,7 +18,7 @@
 
 > **beta.178** - **Series folders aren't mistaken for authors**
 > - A folder like `The Witcher/last wish unabridged` is now checked instead of being treated
->   as already correct: an author that starts with "The"/"A", a lowercase title, or
+>   as already correct: an author that starts with "The", a lowercase title, or
 >   "unabridged" in a title sends the book to identification.
 
 > **beta.169** - **Jellyfin 10.11 exact video verification**

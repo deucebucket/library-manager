@@ -30,7 +30,10 @@ print("\n--- the e2e repro is queued ---")
 issues = app.analyze_author('The Witcher') + app.analyze_title('last wish unabridged', 'The Witcher')
 check("The Witcher/last wish unabridged has issues", bool(issues), f"got: {issues}")
 check("article-led author flagged", 'author_starts_with_article' in app.analyze_author('The Witcher'))
-check("A/An-led author flagged", 'author_starts_with_article' in app.analyze_author('A Song'))
+check("A Song still queued by existing checks", bool(app.analyze_author('A Song')))
+for corporate in ('The Arbinger Institute', 'The Great Courses', 'The Teaching Company', 'An Lu'):
+    check(f"real author {corporate!r} not flagged by the article rule",
+          'author_starts_with_article' not in app.analyze_author(corporate), f"got: {app.analyze_author(corporate)}")
 check("lowercase title flagged", 'title_all_lowercase' in app.analyze_title('last wish', 'Andrzej Sapkowski'))
 check("edition word flagged", 'edition_words_in_title' in app.analyze_title('The Last Wish Unabridged', 'Andrzej Sapkowski'))
 check("parenthesised edition flagged", 'edition_words_in_title' in app.analyze_title('The Last Wish (Abridged)', 'Andrzej Sapkowski'))
