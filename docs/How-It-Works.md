@@ -78,4 +78,4 @@ This improves evidence of a handoff but cannot protect against hardware failure,
 
 ## Undo and history
 
-History retains original/new paths, status, errors, and optional metadata-embedding results. Undo validates both paths against configured roots and refuses ambiguous states rather than overwriting either side.
+History retains original/new paths, status, errors, and optional metadata-embedding results. Undo validates both paths against configured roots and refuses ambiguous states rather than overwriting either side. Before moving anything back, Undo marks the fix `undoing` and records the inventory of what is moving. If the process is killed mid-undo, startup checks the disk: files still at the applied location keep the fix (Undo can be retried); files back at the original location that match the inventory complete the undo; anything else is flagged for manual recovery.
