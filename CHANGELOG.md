@@ -2,6 +2,21 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.191] - Unreleased
+
+### Added
+- **#343: One transcription step you choose: local Whisper, your own Whisper server, or Gemini** -
+  Settings → Provider Fallback Chains → *Transcription* sets the order. "Your Whisper server" takes
+  any OpenAI-style `/audio/transcriptions` URL (Speaches/faster-whisper-server, whisper.cpp server,
+  LocalAI, Groq, OpenAI) with an optional model and key; each provider has a Test button. The spoken
+  intro, Layer 4 content analysis and the text-AI audio fallbacks all use it, instead of four separate
+  hard-wired paths (one of which only worked with OpenAI's hosted URL, one only with the rarely
+  installed `openai-whisper` package).
+
+### Fixed
+- The audio chain transcribes a clip once and reuses it across text-AI fallbacks, instead of once per provider.
+- `openai_api_key` from `secrets.json` is no longer copied into `config.json` when Settings are saved.
+
 ## [0.9.0-beta.189] - Unreleased
 
 ### Fixed

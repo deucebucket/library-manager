@@ -30,7 +30,19 @@ All settings are configured through the web UI at **Settings**. The current UI g
 | Model | Loaded live from the selected provider, with manual IDs supported |
 | API Base URL | User-selected endpoint for Ollama or OpenAI-compatible servers |
 
-Library Manager continues to use Skaldleita for hosted metadata and audio identification. A self-hosted AI endpoint is an optional fallback for text verification and for parsing transcripts that Skaldleita or local Whisper produced.
+Library Manager continues to use Skaldleita for hosted metadata and audio identification. A self-hosted AI endpoint is an optional fallback for text verification and for parsing transcripts that Skaldleita or Library Manager's own transcription step produced.
+
+### Transcription (speech to text)
+
+When Library Manager transcribes audio itself (the spoken intro, Layer 4 content analysis, and the text-AI fallbacks in the audio chain), it uses one **Transcription** step: *Settings → Provider Fallback Chains → Transcription*. Skaldleita transcribes inside its own identification call and isn't part of this list.
+
+| Provider | What it needs | Notes |
+|----------|---------------|-------|
+| Whisper in Library Manager | `faster-whisper` (or a `whisper.cpp` binary) | Local and free. The model is *Speech-to-Text Model* under Layer 4. |
+| Your Whisper server | `whisper_server_url`, optional `whisper_server_model` and key | Any OpenAI-style `/audio/transcriptions` endpoint: Speaches / faster-whisper-server, whisper.cpp server, LocalAI, Groq, or OpenAI. Paste the base URL (for example `http://whisper:8000/v1`). A blank model sends `whisper-1`. |
+| Gemini | Gemini key + model | Gemini hears audio natively. `transcription_gemini_model` overrides the Gemini model for this step only. |
+
+Providers are tried in order and skipped when not set up; drag to reorder, uncheck to turn one off (unchecking all turns transcription off). Each row has a **Test** button that sends a 2-second silent clip with the values on the form, so it checks the URL, key and model before you save. The server key is stored in `secrets.json` (`whisper_server_api_key`). An older `openai_api_key` in `secrets.json` keeps working for OpenAI's hosted Whisper until a server URL is set. The spoken language is detected, not assumed; see [language preference](FEATURE-language-preference.md).
 
 ### Skaldleita access
 

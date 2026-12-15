@@ -127,6 +127,13 @@ DEFAULT_CONFIG = {
     # Audio providers: "bookdb" (Skaldleita), "gemini", "openrouter", "ollama", "openai_compatible"
     # Text providers: "gemini", "openrouter", "ollama", "openai_compatible"
     "audio_provider_chain": ["bookdb", "gemini"],  # Order to try audio identification (bookdb = Skaldleita)
+    # Issue #343: where LM itself turns speech into text (Skaldleita transcribes inside its own call).
+    # local = Whisper in LM; whisper_server = any OpenAI-compatible /audio/transcriptions server
+    # (Speaches, whisper.cpp server, LocalAI, Groq, OpenAI); gemini = Gemini hears audio natively.
+    "transcription_provider_chain": ["local", "whisper_server", "gemini"],
+    "whisper_server_url": "",  # e.g. http://localhost:8000/v1 ; key goes in secrets as whisper_server_api_key
+    "whisper_server_model": "",  # blank = whisper-1 (servers usually map it to their default)
+    "transcription_gemini_model": "",  # blank = gemini_model
     "text_provider_chain": ["gemini", "openrouter"],  # Order to try text-based AI
     # Pipeline layer ordering - controls the sequence layers execute in
     "pipeline_order": ["audio_id", "audio_credits", "sl_requeue", "api_lookup", "ai_verify"],
@@ -309,6 +316,7 @@ def save_config(config):
     # Separate secrets from config
     secrets_keys = [
         'openrouter_api_key', 'gemini_api_key', 'openai_compatible_api_key',
+        'whisper_server_api_key', 'openai_api_key',  # Issue #343
         'google_books_api_key', 'bookdb_api_key', 'abs_api_token', 'webhook_secret'
     ]
     config_only = {k: v for k, v in config.items() if k not in secrets_keys}
