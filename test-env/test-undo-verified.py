@@ -115,6 +115,83 @@ def test_undo_database_failure_moves_files_back():
     print('[PASS] a failed undo record puts the files back and keeps disk and database in agreement')
 
 
+def test_inventory_error_after_move_restores_applied_state():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        case = fixtures.create_case(Path(temp_dir))
+        success, message = fixtures.run_apply(case)
+        assert success, message
+        applied_op, _, _, _ = receipt(case)
+        destination = Path(applied_op['destination_path'])
+        applied = snapshot(case['library_root'])
+        real_build = app_module.build_file_inventory
+        calls = {'n': 0}
+
+        def flaky(path, roots):
+            calls['n'] += 1
+            if calls['n'] == 2:  # the post-move inventory of the restored files
+                raise app_module.InventoryError('file changed while hashing')
+            return real_build(path, roots)
+
+        with patch.object(app_module, 'build_file_inventory', side_effect=flaky):
+            payload = undo(case).get_json()
+        assert payload['success'] is False and 'changed while hashing' in payload['error'], payload
+        op, _, history, book = receipt(case)
+        assert destination.exists() and not case['source'].exists(), 'files must not be stranded at the source'
+        assert snapshot(case['library_root']) == applied
+        assert op['status'] == 'committed' and history['status'] == 'fixed' and book['path'] == str(destination)
+    print('[PASS] an inventory error after the move puts the files back')
+
+
+def test_changed_content_is_noted_on_receipt():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        case = fixtures.create_case(Path(temp_dir))
+        success, message = fixtures.run_apply(case)
+        assert success, message
+        applied_op, _, _, _ = receipt(case)
+        destination = Path(applied_op['destination_path'])
+        (destination / 'Part 01.mp3').write_bytes(b'first verified track\x00\x01 + embedded tags')
+        payload = undo(case).get_json()
+        assert payload['success'] is True, payload
+        assert 'differ from the original source' in payload['message'], payload
+        op, rollback_rows, history, _ = receipt(case)
+        assert op['status'] == 'rolled_back' and op['rollback_digest'] != op['source_digest']
+        assert 'differ from the original source' in (op['error_message'] or '')
+        assert any(not r['verified'] for r in rollback_rows)
+        assert history['status'] == 'undone'
+    print('[PASS] a restore that differs from the original source is flagged, not called identical')
+
+
+def test_refused_undo_touches_nothing():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        case = fixtures.create_case(Path(temp_dir))
+        success, message = fixtures.run_apply(case)
+        assert success, message
+        applied_op, _, _, _ = receipt(case)
+        case['source'].mkdir(parents=True)
+        (case['source'] / 'someone else.mp3').write_bytes(b'new file in the way')
+        before = snapshot(case['library_root'])
+        response = undo(case)
+        payload = response.get_json()
+        assert response.status_code == 409 and payload['success'] is False, payload
+        assert snapshot(case['library_root']) == before
+        op, _, history, _ = receipt(case)
+        assert op['status'] == 'committed' and history['status'] == 'fixed'
+    print('[PASS] undo refuses to overwrite and changes nothing')
+
+
+def test_preexisting_empty_destination_is_recreated():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        case = fixtures.create_case(Path(temp_dir), destination_exists=True)
+        success, message = fixtures.run_apply(case)
+        assert success, message
+        applied_op, _, _, _ = receipt(case)
+        payload = undo(case).get_json()
+        assert payload['success'] is True, payload
+        destination = Path(applied_op['destination_path'])
+        assert destination.is_dir() and not any(destination.iterdir()), 'pre-existing empty folder must be left as found'
+    print('[PASS] a folder that existed empty before apply is left in place after undo')
+
+
 def test_legacy_fix_without_receipt_still_undoes():
     with tempfile.TemporaryDirectory() as temp_dir:
         case = fixtures.create_case(Path(temp_dir))
@@ -139,6 +216,10 @@ def main():
     test_undo_records_verified_rollback_receipt()
     test_undo_mismatch_restores_applied_state()
     test_undo_database_failure_moves_files_back()
+    test_inventory_error_after_move_restores_applied_state()
+    test_changed_content_is_noted_on_receipt()
+    test_refused_undo_touches_nothing()
+    test_preexisting_empty_destination_is_recreated()
     test_legacy_fix_without_receipt_still_undoes()
     print('\nAll verified-undo tests passed')
 

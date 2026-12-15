@@ -9601,7 +9601,7 @@ def api_undo(history_id):
     # Apply-fix receipts retain the exact object that moved. This matters for a
     # loose audiobook: books.path/history.new_path point at its containing book
     # folder, while undo must move only the original file back.
-    c.execute('''SELECT id, source_path, destination_path
+    c.execute('''SELECT id, source_path, destination_path, destination_existed
                  FROM file_operations
                  WHERE history_id = ? AND operation_type = 'apply_fix'
                        AND status = 'committed'
@@ -9719,23 +9719,42 @@ def api_undo(history_id):
             undo_roots.append(watch_resolved)
         if watch_output_folder:
             undo_roots.append(watch_out_resolved)
+        # Tags (if any) were restored above and can't be re-embedded, so every
+        # failure below says so instead of claiming the files are unchanged.
+        tags_note = "; the original tags were already restored" if tags_restored else ""
+        recreate_empty = bool(apply_receipt and apply_receipt['destination_existed'])
         moving_inventory = build_file_inventory(new_path, undo_roots)
         moved_back, move_detail = rollback_filesystem_move(old_path, new_path, undo_roots)
         if not moved_back:
             conn.close()
             logger.error(f"Undo refused for history {history_id}: {move_detail}")
-            return jsonify({'success': False, 'error': f'Undo refused: {move_detail}'}), 409
-        restored_inventory = build_file_inventory(old_path, undo_roots)
-        if not inventories_match(moving_inventory, restored_inventory):
-            back_ok, back_detail = rollback_filesystem_move(new_path, old_path, undo_roots)
-            error = "Undo verification failed: restored files did not match what was moved"
+            return jsonify({'success': False, 'error': f'Undo refused: {move_detail}{tags_note}'}), 409
+
+        def _reverse_undo(reason):
+            """Put the files back at the applied location and report honestly."""
+            back_ok, back_detail = rollback_filesystem_move(
+                new_path, old_path, undo_roots, recreate_empty_destination=False)
+            error = reason
             if back_ok:
-                error += "; the applied files were put back unchanged"
+                error += f"; the files were moved back to the applied location{tags_note}"
             else:
                 error += f". MANUAL RECOVERY REQUIRED: source={old_path}; destination={new_path} ({back_detail})"
             conn.close()
             logger.error(f"Undo for history {history_id}: {error}")
             return jsonify({'success': False, 'error': error}), 500
+
+        try:
+            restored_inventory = build_file_inventory(old_path, undo_roots)
+        except Exception as inventory_error:
+            return _reverse_undo(f"Undo could not verify the restored files ({inventory_error})")
+        if not inventories_match(moving_inventory, restored_inventory):
+            return _reverse_undo("Undo verification failed: restored files did not match what was moved")
+        if recreate_empty and not os.path.exists(new_path):
+            # Apply moved into a folder that already existed empty; leave it as found.
+            try:
+                os.makedirs(new_path, exist_ok=True)
+            except OSError as e:
+                logger.warning(f"Undo: could not recreate pre-existing empty folder {new_path}: {e}")
         logger.info(f"Undo: Renamed '{new_path}' back to '{old_path}' (inventory verified)")
 
         # The receipt, history and book rows are one transaction. If it fails,
@@ -9745,10 +9764,20 @@ def api_undo(history_id):
                 apply_source_inventory = load_inventory(c, apply_receipt['id'], 'source')
                 store_inventory(c, apply_receipt['id'], 'rollback', restored_inventory,
                                 expected=apply_source_inventory)
+                # The move back is verified either way. If the content differs from
+                # the original source (tags written after apply, or edited since),
+                # say so on the receipt rather than implying a byte-identical restore.
+                if not inventories_match(apply_source_inventory, restored_inventory):
+                    receipt_note = ('Restored files differ from the original source inventory '
+                                    '(content changed after apply, e.g. embedded tags)')
+                    tags_message += f" Note: {receipt_note.lower()}."
+                else:
+                    receipt_note = None
                 c.execute('''UPDATE file_operations
-                             SET status = 'rolled_back', rollback_digest = ?, error_message = NULL,
+                             SET status = 'rolled_back', rollback_digest = ?, error_message = ?,
                                  updated_at = CURRENT_TIMESTAMP
-                             WHERE id = ?''', (inventory_digest(restored_inventory), apply_receipt['id']))
+                             WHERE id = ?''', (inventory_digest(restored_inventory), receipt_note,
+                                               apply_receipt['id']))
 
             # Update history record
             c.execute('''UPDATE history SET status = 'undone', error_message = ?
@@ -9765,15 +9794,7 @@ def api_undo(history_id):
                 conn.rollback()
             except Exception:
                 pass
-            back_ok, back_detail = rollback_filesystem_move(new_path, old_path, undo_roots)
-            error = f"Undo could not be recorded ({db_error})"
-            if back_ok:
-                error += "; the applied files were put back unchanged"
-            else:
-                error += f". MANUAL RECOVERY REQUIRED: source={old_path}; destination={new_path} ({back_detail})"
-            conn.close()
-            logger.error(f"Undo for history {history_id}: {error}")
-            return jsonify({'success': False, 'error': error}), 500
+            return _reverse_undo(f"Undo could not be recorded ({db_error})")
         conn.close()
 
         return jsonify({
