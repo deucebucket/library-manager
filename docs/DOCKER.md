@@ -348,6 +348,7 @@ Docker doesn't auto-refresh mounts. If you add new audiobooks:
 |----------|---------|-------------|
 | `TZ` | compose example: `America/Chicago` | Timezone (change to yours) |
 | `DATA_DIR` | `/data` | Where config/database are stored |
+| `LM_MODEL_CACHE` | `$DATA_DIR/models` | Where the ~27 MB voice-ID model is cached (beta.180+; older versions used `~/.cache/library-manager` and move it here automatically) |
 
 ---
 
