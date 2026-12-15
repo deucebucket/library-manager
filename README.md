@@ -20,6 +20,10 @@
 > - If the app is killed in the middle of an Undo, the next start finishes it or puts the fix
 >   back, checked against what was moving. Nothing is left half-done.
 
+> **beta.185** - **German, Dutch, French... intros are heard correctly**
+> - Local Whisper no longer assumes every audiobook intro is English, so non-English books
+>   are identified from what the narrator actually says.
+
 > **beta.184** - **Library buttons act on the right book**
 > - In the Library's *All* view, Apply / Reject / Undo could act on a different book's fix.
 >   They now always target the row you clicked, and each book is listed once.

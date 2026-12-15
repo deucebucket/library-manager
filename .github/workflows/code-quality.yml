@@ -89,6 +89,8 @@ jobs:
 
           python test-env/test-language-evidence.py
 
+          python test-env/test-intro-transcription-language.py
+
           python test-env/test-library-all-view-ids.py
 
           python test-env/test-undo-interrupted.py
