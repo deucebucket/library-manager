@@ -2,6 +2,23 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.193] - Unreleased
+
+### Fixed
+- **#360: Skaldleita's transcript-only guesses are no longer proposed as fixes** - When
+  Skaldleita had no catalog match it still parsed the spoken intro, and Layer 1 stored that
+  parse as a pending fix. The titles were often right, but the "authors" were usually the
+  narrator (`Sean Mangan - Hammer of God`, `Marin Ireland - Anxious People`), misheard
+  (`Aaron Hunter`), or junk (`One Onto The Filthy Grass - null`). Such a guess now becomes an
+  answer only when the catalog has the same title *and* the catalog's author is backed by
+  something independent: the guess shares a name with it, the folder name contains the
+  surname (squashed names included), or the spoken intro says it. The answer uses the
+  catalog's author, title and series at medium confidence. Anything else is kept only as a
+  hint for later layers, and no fix is proposed.
+- **#360: Placeholder values are dropped** - `null`, `N/A`, `Unknown`, `none` and empty
+  strings from Skaldleita are discarded for author, title and narrator, so they can never
+  become a folder name.
+
 ## [0.9.0-beta.192] - 2026-12-15
 
 ### Fixed
