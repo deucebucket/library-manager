@@ -67,6 +67,13 @@ for title in ["Pokémon Adventures", "Café Society"]:
     lang = _detect_title_language(title, preferred_language='en')
     check(f"{title!r}: a generic accent is not foreign evidence", lang in (None, 'en'), f"got: {lang}")
 
+# Bot review of #324: a function word that is also English is not evidence alone.
+for title in ["Live and Let Die", "To Die For", "I Am Legend", "As I Lay Dying", "In Cold Blood"]:
+    lang = _detect_title_language(title, preferred_language='en')
+    check(f"{title!r} stays English/unknown", lang in (None, 'en'), f"got: {lang}")
+lang = _detect_title_language("Die unendliche Geschichte", preferred_language='en')
+check("'Die unendliche Geschichte' still German via langdetect + Latin gate", lang in ('de', None), f"got: {lang}")
+
 # Apply-fix path passes the user's preferred language like every other caller.
 import inspect  # noqa: E402
 import app as app_module  # noqa: E402

@@ -45,6 +45,14 @@ def _has_non_latin_letters(text):
     return any(ch.isalpha() and ord(ch) > 0x024F for ch in text)
 
 
+# Function words that are also everyday English words. On their own they are
+# no evidence that an English-looking title is foreign.
+_ENGLISH_LOOKALIKES = {
+    'a', 'an', 'as', 'at', 'do', 'no', 'i', 'in', 'is', 'for', 'die', 'den', 'till',
+    'con', 'per', 'met', 'my', 'of', 'on', 'to', 'the', 'and', 'so', 'am', 'man',
+}
+
+
 # Letters that occur in one Latin-script language (or a close pair) and almost
 # never in English titles. Generic accents like é/ü are NOT evidence on their
 # own: langdetect calls "Pokémon Adventures" Czech.
@@ -81,8 +89,16 @@ def detect_title_language(text, preferred_language=None):
     if _has_non_latin_letters(text):
         return detected
     function_words = _TITLE_FUNCTION_WORDS.get(detected)
-    if function_words and set(re.findall(r"[^\W\d_]+", text.lower())) & function_words:
-        return detected
+    if function_words:
+        found = set(re.findall(r"[^\W\d_]+", text.lower())) & function_words
+        if detected != 'en':
+            # "Live and Let Die" is not German: a word that is also common English
+            # only counts next to a second function word.
+            ambiguous = found & _ENGLISH_LOOKALIKES
+            if found - ambiguous or len(ambiguous) >= 2:
+                return detected
+        elif found:
+            return detected
     distinctive = _DISTINCTIVE_LETTERS.get(detected)
     if distinctive and any(ch in distinctive for ch in text.lower()):
         return detected
