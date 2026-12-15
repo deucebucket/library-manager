@@ -58,8 +58,9 @@ def get_first_audio_file(folder_path):
     # so glob found nothing there.
     audio_extensions = {'.mp3', '.m4b', '.m4a', '.flac', '.ogg', '.opus'}
     try:
-        audio_files = [entry.path for entry in os.scandir(folder_path)
-                       if entry.is_file() and os.path.splitext(entry.name)[1].lower() in audio_extensions]
+        with os.scandir(folder_path) as entries:
+            audio_files = [entry.path for entry in entries
+                           if entry.is_file() and os.path.splitext(entry.name)[1].lower() in audio_extensions]
     except OSError:
         return None
 
