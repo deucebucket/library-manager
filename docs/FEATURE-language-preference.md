@@ -7,6 +7,7 @@ This feature is implemented. The current behavior is configured in Settings and 
 - `preferred_language` controls metadata lookup and Audible region hints.
 - `preserve_original_titles` keeps localized titles when enabled.
 - `detect_language_from_audio` optionally uses configured audio analysis to detect spoken language.
+- When Skaldleita identifies a book it also reports the spoken language it heard. A scored detection (probability 0.80 or higher) is used as-is. An unscored one (most jobs: Skaldleita's main transcriber reports no probability) is checked by LM's own audio detection when that is on, and otherwise used ahead of a guess from the title. A missing value means unknown, never English. A series language lock always wins.
 - `strict_language_matching` helps avoid cross-language matches.
 - Series language overrides can lock a known series to a language; `auto` restores per-book detection.
 

@@ -2,7 +2,7 @@
 
 All notable changes to Library Manager will be documented in this file.
 
-## [0.9.0-beta.186] - Unreleased
+## [0.9.0-beta.190] - Unreleased
 
 ### Added
 - **#337: "Preferred" naming mode now finds official titles in your language** - The mode
@@ -24,6 +24,15 @@ All notable changes to Library Manager will be documented in this file.
 - The "Tagged" mode is now labelled "Book's own title + language tag", which is what it always
   did. English is allowed as a lookup target (an English-preferring user can look up
   *The Name of the Wind* for *El nombre del viento*).
+
+## [0.9.0-beta.188] - Unreleased
+
+### Changed
+- **#347: Skaldleita's spoken-language result, with an explicit trust rule** - Skaldleita now
+  reports the language it heard (and, from its local fallback, a probability). A detection scored
+  0.80 or higher is used as-is; an unscored one (the usual case) is checked by LM's own audio
+  detection when enabled, otherwise preferred over a title-text guess. Before, any language that
+  came back with an identification skipped LM's own check outright.
 
 ## [0.9.0-beta.185] - Unreleased
 

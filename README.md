@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.186--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.190--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -16,10 +16,14 @@
 
 ## Recent Changes (develop / beta)
 
-> **beta.186** - **Official titles in your language, on request**
+> **beta.190** - **Official titles in your language, on request**
 > - In *Preferred* naming mode, a translate button on each pending fix looks up the book's
 >   official title in your language (e.g. *Der Name des Windes*) and asks before using it.
 > - It can run on its own model, including a local one (Ollama / OpenAI-compatible).
+
+> **beta.188** - **Language from what Skaldleita heard, checked when unsure**
+> - Skaldleita's spoken-language result is used directly only when it comes with a high
+>   score; otherwise LM double-checks it with its own audio detection.
 
 > **beta.185** - **German, Dutch, French... intros are heard correctly**
 > - Local Whisper no longer assumes every audiobook intro is English, so non-English books
