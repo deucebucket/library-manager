@@ -447,7 +447,7 @@ function refreshQueue() {
                         <td><span class="badge bg-danger">${escapeHtml(item.reason)}</span></td>
                         <td><small>${item.added_at ? item.added_at.substring(0,16) : 'Unknown'}</small></td>
                         <td>
-                            <button class="btn btn-sm btn-outline-primary me-1" onclick="editItem(${item.id}, '${authorEsc.replace(/'/g, "\\'")}', '${titleEsc.replace(/'/g, "\\'")}')" title="Edit" aria-label="Edit">
+                            <button class="btn btn-sm btn-outline-primary me-1" onclick="editItem(${item.id}, ${jsArg(item.current_author || '')}, ${jsArg(item.current_title || '')})" title="Edit" aria-label="Edit">
                                 <i class="bi bi-pencil"></i>
                             </button>
                             <button class="btn btn-sm btn-outline-secondary" onclick="removeFromQueue(${item.id})" title="Mark as OK" aria-label="Mark as OK">

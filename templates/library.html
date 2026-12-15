@@ -1027,7 +1027,7 @@ function editOrphan(author, title, authorPath, files) {
     document.getElementById('orphan-author-path').value = authorPath;
     document.getElementById('orphan-files-json').value = JSON.stringify(files);
 
-    const filesHtml = files.map(f => `<div><i class="bi bi-file-music"></i> ${f.split('/').pop()}</div>`).join('');
+    const filesHtml = files.map(f => `<div><i class="bi bi-file-music"></i> ${escapeHtml(f.split('/').pop())}</div>`).join('');
     document.getElementById('orphan-files').innerHTML = filesHtml;
 
     new bootstrap.Modal(document.getElementById('orphanModal')).show();

@@ -170,6 +170,13 @@ with tempfile.TemporaryDirectory() as temp_dir:
     check("book number is escaped", '${escapeHtml(bookNum)}' in row_js)
     check("no raw template values left", not re.search(r'\$\{(narratorDisplay|bookNum)\}', row_js))
 
+    print("\n--- No hand-rolled quote escaping left in inline handlers ---")
+    for template in sorted((HERE.parent / 'templates').glob('*.html')):
+        bad = re.findall(r'onclick="[^"]*replace\(/\'/g', template.read_text())
+        check(f"{template.name}: no .replace(/'/g) inside onclick", not bad, f"found {len(bad)}")
+    library_js = (HERE.parent / 'templates' / 'library.html').read_text()
+    check("orphan file names are escaped", "${escapeHtml(f.split('/').pop())}" in library_js)
+
     print("\n--- Shared escaping is not shadowed ---")
     for template in sorted((HERE.parent / 'templates').glob('*.html')):
         text = template.read_text()
