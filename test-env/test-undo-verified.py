@@ -102,7 +102,7 @@ def test_undo_database_failure_moves_files_back():
         destination = Path(applied_op['destination_path'])
         applied = snapshot(case['library_root'])
 
-        with patch.object(app_module, 'store_inventory', side_effect=RuntimeError('disk full')):
+        with patch.object(app_module, 'record_undo_completion', side_effect=RuntimeError('disk full')):
             response = undo(case)
         payload = response.get_json()
         assert payload['success'] is False and 'disk full' in payload['error'], payload

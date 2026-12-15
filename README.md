@@ -21,6 +21,10 @@
 >   official title in your language (e.g. *Der Name des Windes*) and asks before using it.
 > - It can run on its own model, including a local one (Ollama / OpenAI-compatible).
 
+> **beta.189** - **Undo survives a crash**
+> - If the app is killed in the middle of an Undo, the next start finishes it or puts the fix
+>   back, checked against what was moving. Nothing is left half-done.
+
 > **beta.188** - **Language from what Skaldleita heard, checked when unsure**
 > - Skaldleita's spoken-language result is used directly only when it comes with a high
 >   score; otherwise LM double-checks it with its own audio detection.
