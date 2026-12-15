@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.174--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.175--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,11 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.175** - **Audio ID works on hopeless folder names**
+> - A book in a folder like `Unknown/a7f3k2` with no tags can now be identified from its
+>   audio alone; the folder name no longer "contradicts" a correct Skaldleita match.
+> - Folders that do name a book still block an answer that doesn't fit them.
 
 > **beta.174** - **Rejecting a wrong suggestion really rejects it**
 > - The book keeps its original name instead of the suggestion you turned down.

@@ -2,6 +2,19 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.175] - Unreleased
+
+### Fixed
+- **#317: Junk folder names no longer veto correct audio identifications** - The audio-ID
+  sanity check compared answers against the whole absolute path, so library-root words and
+  placeholders made hash-named folders (e.g. `Unknown/a7f3k2`) reject a correct Skaldleita
+  database match. Only the folder hint and the book's own folder/file name now count, and
+  placeholders (`Unknown`, `None`, `Audiobook`, ...) and digit tokens (hashes, years) are
+  ignored. Informative folders still veto mismatched answers.
+  A single distinctive word in the book's own folder is still enough to reject a wrong
+  match (`Unknown - Dune` vs *Mistborn*), and download/torrent junk words (`Downloads`,
+  `complete`, `audiobookbay`, ...) are never evidence.
+
 ## [0.9.0-beta.174] - Unreleased
 
 ### Fixed
