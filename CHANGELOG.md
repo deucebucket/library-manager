@@ -2,6 +2,17 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.178] - Unreleased
+
+### Fixed
+- **#322: Author/Title folders no longer pass the scan on shape alone** - `The Witcher/last
+  wish unabridged` was counted "already correct" and never queued, so tags and audio were
+  never checked. The scan now flags an author folder that starts with "The" (`The Witcher`;
+  corporate authors such as `The Great Courses` are exempt), a title that contains `abridged` or
+  `unabridged`, and an all-lowercase title (scripts without letter case, such as CJK, are
+  exempt). Flagged books are queued for identification. Nothing is renamed without the usual
+  review.
+
 ## [0.9.0-beta.177] - Unreleased
 
 ### Fixed
