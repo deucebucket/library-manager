@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.184--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.185--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,10 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.185** - **German, Dutch, French... intros are heard correctly**
+> - Local Whisper no longer assumes every audiobook intro is English, so non-English books
+>   are identified from what the narrator actually says.
 
 > **beta.184** - **Library buttons act on the right book**
 > - In the Library's *All* view, Apply / Reject / Undo could act on a different book's fix.

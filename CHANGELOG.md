@@ -2,6 +2,15 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.185] - Unreleased
+
+### Fixed
+- **#344: Non-English audiobook intros are transcribed in their own language** - The local
+  Whisper step that reads the spoken intro ("This is *Title* by *Author*, read by *Narrator*")
+  forced English, so German, Dutch, French... intros came back as phonetic gibberish and the
+  book was misidentified or not identified. Whisper now detects the spoken language (a known
+  language can still be passed as a hint) and logs what it heard.
+
 ## [0.9.0-beta.184] - Unreleased
 
 ### Fixed

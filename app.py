@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.184"
+APP_VERSION = "0.9.0-beta.185"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -6101,11 +6101,15 @@ def check_rate_limit(config):
 # We transcribe that and use AI to parse it - THEN confirm with APIs.
 # ============================================================================
 
-def transcribe_audio_intro(file_path, duration_seconds=45):
+def transcribe_audio_intro(file_path, duration_seconds=45, language=None):
     """
     Transcribe the INTRO of an audiobook (first 45 seconds).
     This is where narrators typically announce: title, author, narrator.
     Using 45 seconds keeps file size small for Gemini API (<5MB).
+
+    ``language`` is an ISO 639-1 hint for a book whose language is known;
+    None lets Whisper detect the spoken language (Issue #344: forcing English
+    turned German/Dutch/... intros into phonetic gibberish).
 
     Returns: transcribed text or None
     """
@@ -6171,7 +6175,7 @@ def transcribe_audio_intro(file_path, duration_seconds=45):
                 segments, info = whisper_model.transcribe(
                     tmp_path,
                     beam_size=5,
-                    language="en",  # Assume English for audiobooks
+                    language=language or None,  # Issue #344: detect unless known
                     initial_prompt=initial_prompt,
                     word_timestamps=False,  # Not needed, saves processing
                     vad_filter=True,  # Filter out silence/music for cleaner transcript
@@ -6185,7 +6189,12 @@ def transcribe_audio_intro(file_path, duration_seconds=45):
                 os.unlink(tmp_path)
 
                 if transcript and len(transcript) > 20:
-                    logger.info(f"[LAYER 1/AUDIO] Transcribed {len(transcript)} chars via whisper")
+                    spoken = getattr(info, 'language', None)
+                    spoken_p = getattr(info, 'language_probability', None)
+                    spoken_note = f", spoken language {spoken}" if spoken else ""
+                    if spoken and isinstance(spoken_p, (int, float)):
+                        spoken_note += f" (p={spoken_p:.2f})"
+                    logger.info(f"[LAYER 1/AUDIO] Transcribed {len(transcript)} chars via whisper{spoken_note}")
                     return transcript
 
             try:
@@ -6217,7 +6226,7 @@ def transcribe_audio_intro(file_path, duration_seconds=45):
                     'https://api.openai.com/v1/audio/transcriptions',
                     headers={'Authorization': f'Bearer {openai_key}'},
                     files={'file': audio_file},
-                    data={'model': 'whisper-1'},
+                    data={'model': 'whisper-1', **({'language': language} if language else {})},
                     timeout=90
                 )
 
