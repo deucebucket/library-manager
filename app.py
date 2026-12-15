@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.193"
+APP_VERSION = "0.9.0-beta.195"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -110,6 +110,7 @@ from library_manager.pipeline import (
     process_layer_2_ai as _process_queue_raw,
     process_sl_requeue_verification as _process_sl_requeue_verification_raw,
 )
+from library_manager.pipeline.layer_ai_queue import lookup_only_results, text_ai_configured
 from library_manager.worker import (
     process_all_queue as _process_all_queue_raw,
     start_worker as _start_worker_raw,
@@ -1908,6 +1909,13 @@ def call_ai(messy_names, config):
         api_results.append(result)
         if result:
             logger.info(f"API lookup success for: {name[:50]}...")
+
+    # Issue #351: with no AI provider configured, keep the folder-backed database
+    # matches for review instead of discarding them when the AI call fails.
+    if not text_ai_configured(config, load_secrets()):
+        logger.warning("[LAYER 4] No AI provider configured - database matches backed by the "
+                       "folder name go to review, the rest to Needs Attention")
+        return lookup_only_results(messy_names, api_results, extract_author_title, is_placeholder_author)
 
     # Build prompt with API results included
     prompt = build_prompt(messy_names, api_results)

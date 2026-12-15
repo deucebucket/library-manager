@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.193--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.195--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,11 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.195** (develop) - **No AI key? Folder-name matches go to review, not to the bin**
+> - Without an AI provider, books the databases find from the folder name become fixes to
+>   review (never applied automatically), and the rest go to Needs Attention with the reason.
+>   Before, the matches were thrown away and every remaining book ended in Needs Attention.
 
 > **beta.193** (develop) - **No more narrators filed as authors from a guessed intro**
 > - When Skaldleita can't find a book and only guesses from the spoken intro, the guess is

@@ -2,6 +2,23 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.195] - Unreleased
+
+### Fixed
+- **#351: With no AI provider, the folder-name fallback keeps what it found** - Layer 4 looked
+  each book up in the metadata databases, then threw the matches away because the AI call
+  failed. It refetched the same batch three times and marked every remaining book Needs
+  Attention. An install with no AI key landed here, including one finished in the setup wizard
+  with "Google Gemini" selected and no key. With no AI provider configured (no Gemini or
+  OpenRouter key, and no Ollama or OpenAI-compatible server in the chain), Layer 4 now uses
+  the lookups directly. A match whose title agrees with the folder (and whose author shares a
+  name with the folder's author, when it has one) becomes a pending fix labelled "No AI
+  provider", and is never applied automatically. A match that agrees with the folder exactly
+  marks the book verified, credited to the database rather than to AI. Every other book goes
+  to Needs Attention on its own, saying no AI provider is configured, so the queue moves on.
+  The status bar shows "No AI provider - database matches go to review". With a provider
+  configured but failing, nothing changes: Layer 4 still waits and retries.
+
 ## [0.9.0-beta.193] - Unreleased
 
 ### Fixed

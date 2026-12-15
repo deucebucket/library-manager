@@ -139,6 +139,83 @@ def _extract_detected_language(candidate):
 
 
 # Language detection for multi-language naming
+# Issue #351: with no AI provider configured, Layer 4 used to look every book up in
+# the metadata databases, throw the matches away when the AI call failed, refetch
+# the same batch three times and then mark everything Needs Attention.
+_LOCAL_TEXT_PROVIDERS = {'ollama', 'openai_compatible'}
+_KEYED_TEXT_PROVIDERS = {'gemini': 'gemini_api_key', 'openrouter': 'openrouter_api_key'}
+# Lookup provider name -> BookProfile source, so the evidence is weighted as what it is
+_LOOKUP_PROFILE_SOURCES = {
+    'skaldleita': 'bookdb', 'bookdb': 'bookdb', 'audnexus': 'audnexus',
+    'openlibrary': 'openlibrary', 'googlebooks': 'googlebooks', 'google_books': 'googlebooks',
+    'hardcover': 'hardcover',
+}
+_FOLDER_MARKER = re.compile(r'\s*\[FOLDER NAME[^\]]*\]\s*$', re.IGNORECASE)
+
+
+def text_ai_configured(config: Dict, secrets: Optional[Dict] = None) -> bool:
+    """True when the text provider chain has at least one provider it can call.
+
+    Gemini and OpenRouter need a key; Ollama and OpenAI-compatible servers are
+    local and count as configured once they are in the chain.
+    """
+    merged = {**(config or {}), **(secrets or {})}
+    chain = [str(p).lower().strip() for p in merged.get('text_provider_chain', ['gemini', 'openrouter'])]
+    primary = (merged.get('ai_provider') or '').lower().strip()
+    if primary and primary not in chain:
+        chain.insert(0, primary)
+    for provider in chain:
+        if provider in _LOCAL_TEXT_PROVIDERS:
+            return True
+        key = _KEYED_TEXT_PROVIDERS.get(provider)
+        if key and (merged.get(key) or '').strip():
+            return True
+    return False
+
+
+def lookup_only_results(messy_names: List[str], api_results: List[Optional[Dict]],
+                        extract_author_title: Callable, is_placeholder_author: Callable) -> List[Dict]:
+    """Turn folder-name database lookups into Layer 4 results when no AI can be asked.
+
+    A match is kept only when the folder backs it: its title agrees with the folder
+    title and, when the folder names a real author, the authors share a name. Every
+    result is marked ``_lookup_only``: a kept match is recorded as a pending fix,
+    never applied automatically, and a book without a backed match (no author or
+    title) goes to Needs Attention on its own instead of the batch being refetched.
+    """
+    from library_manager.pipeline.layer_audio_id import _author_name_parts, _titles_agree
+
+    results = []
+    for name, found in zip(messy_names, api_results):
+        if not found or '[FOLDER NAME UNRELIABLE' in name.upper():
+            results.append({'_lookup_only': True})
+            continue
+        folder_author, folder_title = extract_author_title(_FOLDER_MARKER.sub('', name))
+        db_author = (found.get('author') or '').strip()
+        db_title = (found.get('title') or '').strip()
+        if not db_author or not db_title or not _titles_agree(folder_title or '', db_title):
+            logger.info(f"[LAYER 4] No AI: database match not backed by the folder title, skipped: {db_author} - {db_title}")
+            results.append({'_lookup_only': True})
+            continue
+        if (folder_author and folder_author.strip().lower() not in ('none', '')
+                and not is_placeholder_author(folder_author)
+                and not (_author_name_parts(folder_author) & _author_name_parts(db_author))):
+            logger.info(f"[LAYER 4] No AI: database author '{db_author}' does not match folder author '{folder_author}', skipped")
+            results.append({'_lookup_only': True})
+            continue
+        results.append({
+            'author': db_author,
+            'title': db_title,
+            'narrator': found.get('narrator'),
+            'series': found.get('series'),
+            'series_num': found.get('series_num'),
+            'year': found.get('year'),
+            '_lookup_only': True,
+            '_lookup_source': found.get('source'),
+        })
+    return results
+
+
 def process_queue(
     config: Dict,
     get_db: Callable,
@@ -348,6 +425,16 @@ def process_queue(
         logger.warning("No results from AI")
         return 0, 0  # (processed, fixed)
 
+    if any(isinstance(r, dict) and r.get('_lookup_only') for r in results):
+        if verification_layer != 4:
+            # Earlier layers leave unanswered books for the later ones; only the
+            # last-resort folder layer settles them from database lookups.
+            logger.info(f"[{layer_name}] No AI provider configured, leaving the batch for Layer 4")
+            return 0, 0
+        # Issue #351: say so in the status bar instead of silently filling Needs Attention
+        set_current_provider("No AI provider - database matches go to review",
+                             "Add an AI provider in Settings to verify these", is_free=True)
+
     # === PHASE 3: Process results and apply DB updates ===
     conn = get_db()
     c = conn.cursor()
@@ -411,6 +498,7 @@ def process_queue(
                     processed += 1
                     continue
 
+        lookup_only = bool(result.get('_lookup_only'))  # Issue #351: no AI, folder-backed DB match
         new_author = (result.get('author') or '').strip()
         new_title = (result.get('title') or '').strip()
         new_narrator = (result.get('narrator') or '').strip() or None  # None if empty
@@ -547,8 +635,10 @@ def process_queue(
                 # The folder name might have typos or be completely wrong
                 logger.info(f"Needs attention (AI empty, no prior verification): {row['current_author']}/{row['current_title']}")
                 c.execute('DELETE FROM queue WHERE id = ?', (row['queue_id'],))  # Fix: remove from queue
+                reason = ("No AI provider configured, and no database match agreed with the folder name"
+                          if lookup_only else "AI could not verify - folder may have typos or incorrect metadata")
                 c.execute('UPDATE books SET status = ?, error_message = ? WHERE id = ?',
-                         ('needs_attention', f"AI could not verify - folder may have typos or incorrect metadata", row['book_id']))
+                         ('needs_attention', reason, row['book_id']))
             processed += 1
             continue
 
@@ -650,7 +740,9 @@ def process_queue(
             protect_authors = config.get('protect_author_changes', True)
 
             # If drastic change detected, run verification pipeline
-            if drastic_change and protect_authors:
+            # A lookup-only result is never applied automatically, so there is no AI
+            # verification to run: it goes straight to review below (#351).
+            if drastic_change and protect_authors and not lookup_only:
                 logger.info(f"DRASTIC CHANGE DETECTED: {row['current_author']} -> {new_author}, running verification...")
 
                 # Run verification with all APIs
@@ -904,7 +996,8 @@ def process_queue(
             # Only auto-fix if enabled AND NOT a drastic change (unless Trust the Process mode)
             # In Trust the Process mode, verified drastic changes can be auto-fixed
             trust_mode = config.get('trust_the_process', False)
-            can_auto_fix = config.get('auto_fix', False) and (not drastic_change or trust_mode)
+            can_auto_fix = (config.get('auto_fix', False) and (not drastic_change or trust_mode)
+                            and not lookup_only)
             if can_auto_fix:
                 # Actually rename the folder
                 try:
@@ -1256,6 +1349,8 @@ def process_queue(
                 insert_history_entry(
                     c, row['book_id'], row['current_author'], row['current_title'],
                     new_author, new_title, str(old_path), str(new_path), 'pending_fix',
+                    error_message=("No AI provider: database match for the folder name, please review"
+                                   if lookup_only else None),
                     new_narrator=new_narrator, new_series=new_series,
                     new_series_num=str(new_series_num) if new_series_num else None,
                     new_year=str(new_year) if new_year else None,
@@ -1277,20 +1372,23 @@ def process_queue(
                 identity = skaldleita_identity(row.get('profile'))
                 profile.skaldleita_book_id = identity.get('skaldleita_book_id')
                 profile.skaldleita_source_url = identity.get('skaldleita_source_url')
-                profile.add_author('ai', new_author)
-                profile.add_title('ai', new_title)
+                # Issue #351: with no AI, the evidence is the database that answered, not 'ai'
+                source = _LOOKUP_PROFILE_SOURCES.get(result.get('_lookup_source'), 'api') if lookup_only else 'ai'
+                profile.add_author(source, new_author)
+                profile.add_title(source, new_title)
                 if new_series:
-                    profile.series.add_source('ai', new_series)
+                    profile.series.add_source(source, new_series)
                 if new_series_num:
-                    profile.series_num.add_source('ai', new_series_num)
+                    profile.series_num.add_source(source, new_series_num)
                 if new_narrator:
-                    profile.narrator.add_source('ai', new_narrator)
-                profile.verification_layers_used = ['ai']
+                    profile.narrator.add_source(source, new_narrator)
+                profile.verification_layers_used = ['api' if lookup_only else 'ai']
                 profile.finalize()
 
                 c.execute('UPDATE books SET status = ?, profile = ?, confidence = ? WHERE id = ?',
                          ('verified', json.dumps(profile.to_dict()), profile.overall_confidence, row['book_id']))
-                logger.info(f"Verified OK (AI confirmed): {row['current_author']}/{row['current_title']} (conf={profile.overall_confidence})")
+                how = f"{source} agrees with the folder, no AI" if lookup_only else "AI confirmed"
+                logger.info(f"Verified OK ({how}): {row['current_author']}/{row['current_title']} (conf={profile.overall_confidence})")
 
         # Remove from queue
         c.execute('DELETE FROM queue WHERE id = ?', (row['queue_id'],))
@@ -1307,4 +1405,4 @@ def process_queue(
     return processed, fixed
 
 
-__all__ = ['process_queue']
+__all__ = ['process_queue', 'text_ai_configured', 'lookup_only_results']
