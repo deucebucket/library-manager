@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.181--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.182--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,11 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.182** - **No more English books labelled in your language**
+> - A short English title like *Alien: Covenant Origins* is no longer guessed to be Dutch (or
+>   German, ...) just because that's your preferred language, so it isn't kept over a correct
+>   title or filed in the wrong language folder.
 
 > **beta.180** - **Voice model lives with your data**
 > - The voice-ID model is now kept in LM's data folder (`LM_MODEL_CACHE` to override), so Docker

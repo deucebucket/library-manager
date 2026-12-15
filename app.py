@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.181"
+APP_VERSION = "0.9.0-beta.182"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -923,7 +923,9 @@ def send_error_report_email(reports: list, user_message: str = None) -> dict:
 def detect_title_language(text, preferred_language=None):
     """
     Detect the language of a title using langdetect, gated on evidence.
-    Returns an ISO 639-1 code, or 'en' when the guess is unsupported.
+    Returns an ISO 639-1 code, or None when the guess is unsupported.
+    Callers treat None as "unknown" (Issue #336): it used to be 'en', which
+    tagged evidence-less titles as English for non-English users.
 
     Issue #318: short Latin-script titles are confidently misdetected
     ("Alien: Covenant Origins" -> nl), so a non-preferred language needs
@@ -932,7 +934,7 @@ def detect_title_language(text, preferred_language=None):
     from library_manager.utils.title_language import detect_title_language as _gated_title_language
     detected = _gated_title_language(text, preferred_language)
     logger.debug(f"Detected language '{detected}' for text: {text}")
-    return detected or 'en'
+    return detected
 
 
 def should_preserve_original_title(original_title, suggested_title, config):
@@ -961,15 +963,34 @@ def should_preserve_original_title(original_title, suggested_title, config):
     original_lang = detect_title_language(original_title, preferred_lang)
     suggested_lang = detect_title_language(suggested_title, preferred_lang)
 
+    # An unknown suggestion counts as English here, as it did before #336.
+    suggestion_english = suggested_lang in (None, 'en')
+
+    # Issue #336: titles in the user's own language often carry no evidence
+    # ("Die Verwandlung", "Tintenherz"), so their language is unknown. Keep such
+    # an original only when langdetect leans to the preferred language AND the
+    # suggestion looks like a translation (no words in common). A correction
+    # usually shares words with the original ("Alien Covenant Origins" ->
+    # "Alien: Covenant - Origins") and goes through.
+    if not original_lang:
+        from library_manager.utils.title_language import raw_title_language_guess, title_words
+        if (preferred_lang != 'en' and suggestion_english
+                and raw_title_language_guess(original_title) == preferred_lang
+                and not (title_words(original_title) & title_words(suggested_title))):
+            logger.info(f"Preserving original title '{original_title}' (likely {preferred_lang}) - "
+                        f"'{suggested_title}' looks like a translation")
+            return True
+        return False
+
     # If original is in user's preferred language but suggestion is in English,
     # preserve the original (user wants German, original is German, don't replace with English)
-    if original_lang == preferred_lang and suggested_lang == 'en' and preferred_lang != 'en':
+    if original_lang == preferred_lang and suggestion_english and preferred_lang != 'en':
         logger.info(f"Preserving original title '{original_title}' ({original_lang}) - user prefers {preferred_lang}")
         return True
 
     # If original is in a non-English language and suggestion is English,
     # preserve original if "preserve_original_titles" is enabled
-    if original_lang != 'en' and suggested_lang == 'en':
+    if original_lang != 'en' and suggestion_english:
         logger.info(f"Preserving foreign title '{original_title}' ({original_lang}) instead of English '{suggested_title}'")
         return True
 
@@ -1479,7 +1500,7 @@ def gather_all_api_candidates(title, author=None, config=None):
         for c in unique_candidates:
             title_lang = detect_title_language(c.get('title', ''), preferred_lang)
             # Accept if language matches preference OR if detection is uncertain (short titles, mixed content)
-            if title_lang == preferred_lang or title_lang == 'en':
+            if title_lang in (None, preferred_lang, 'en'):
                 # Accept English as fallback since many databases only have English metadata
                 filtered_candidates.append(c)
             else:
@@ -3869,7 +3890,7 @@ Only invent nothing. Return null rather than guess."""
             if config and config.get('strict_language_matching', True) and preferred_lang != 'en':
                 result_lang = detect_title_language(ai_result.get('title', ''), preferred_lang)
                 # Reject if result is clearly in a different non-English language
-                if result_lang not in (preferred_lang, 'en'):
+                if result_lang not in (None, preferred_lang, 'en'):
                     logger.warning(f"AI returned {result_lang} result, user prefers {preferred_lang}: {ai_result.get('title')}")
                     return {'author': None, 'title': None, 'confidence': 'none', 'reason': f'language_mismatch ({result_lang} vs {preferred_lang})'}
 
