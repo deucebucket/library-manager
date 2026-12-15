@@ -13398,7 +13398,7 @@ def api_edit_book():
 
         return jsonify({
             'success': True,
-            'message': f'Saved and locked: {old_author}/{old_title} → {new_author}/{new_title}',
+            'message': f"Saved and locked: {old_author or 'Unknown author'}/{old_title} → {new_author}/{new_title}",
             'new_author': new_author,
             'new_title': new_title,
             'locked': True

@@ -170,5 +170,11 @@ with tempfile.TemporaryDirectory() as temp_dir:
     check("book number is escaped", '${escapeHtml(bookNum)}' in row_js)
     check("no raw template values left", not re.search(r'\$\{(narratorDisplay|bookNum)\}', row_js))
 
+    print("\n--- Shared escaping is not shadowed ---")
+    for template in sorted((HERE.parent / 'templates').glob('*.html')):
+        text = template.read_text()
+        if 'jsArg(' in text:
+            check(f"{template.name} uses the shared escapeHtml", 'function escapeHtml' not in text)
+
 print(f"\nRESULTS: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
