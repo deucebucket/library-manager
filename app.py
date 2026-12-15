@@ -9229,6 +9229,9 @@ def api_presort_receipt(operation_id):
 REJECTED_IDENTITY_PROFILE_KEYS = (
     'author', 'title', 'narrator', 'series', 'series_num', 'year', 'edition', 'variant',
     'book_id', 'skaldleita_book_id', 'skaldleita_source_url', 'version_id',
+    # The verdict about the rejected identity must go with it, or the deep
+    # re-verify pass still treats the book as already verified at high confidence.
+    'overall_confidence', 'verification_layers_used', 'issues', 'needs_attention',
 )
 
 
@@ -9249,7 +9252,8 @@ def _discard_rejected_identity(c, history_row):
             for key in REJECTED_IDENTITY_PROFILE_KEYS:
                 profile.pop(key, None)
             profile_json = json.dumps(profile)
-    c.execute('UPDATE books SET current_author = ?, current_title = ?, profile = ? WHERE id = ?',
+    c.execute('''UPDATE books SET current_author = ?, current_title = ?, profile = ?, confidence = 0
+                 WHERE id = ?''',
               (history_row['old_author'], history_row['old_title'], profile_json, book_id))
 
 
@@ -9260,17 +9264,24 @@ def api_reject_fix(history_id):
     c = conn.cursor()
 
     # Get the history entry
-    c.execute('SELECT book_id, old_author, old_title FROM history WHERE id = ?', (history_id,))
+    c.execute('SELECT book_id, old_author, old_title, status FROM history WHERE id = ?', (history_id,))
     row = c.fetchone()
     if not row:
         conn.close()
         return jsonify({'success': False, 'error': 'Fix not found'})
+    if row['status'] != 'pending_fix':
+        # Only an unapplied proposal can be rejected. An applied fix is undone
+        # (which moves the files back); rejecting it would rename the book in the
+        # database while the folder keeps the new name, and drop its receipt row.
+        conn.close()
+        return jsonify({'success': False,
+                        'error': f"Only pending fixes can be rejected (this one is '{row['status']}'); use Undo"}), 409
 
     book_id = row['book_id']
     _discard_rejected_identity(c, row)
 
     # Delete the history entry
-    c.execute('DELETE FROM history WHERE id = ?', (history_id,))
+    c.execute("DELETE FROM history WHERE id = ? AND status = 'pending_fix'", (history_id,))
 
     # Mark book as verified/OK so it doesn't get re-queued
     c.execute("UPDATE books SET status = 'verified' WHERE id = ?", (book_id,))

@@ -39,6 +39,8 @@ REJECTED_PROFILE = {
     'skaldleita_source_url': 'https://bookdb.deucebucket.com',
     'detected_language': 'en',
     'languages': ['en'],
+    'overall_confidence': 95,
+    'verification_layers_used': ['audio', 'ai', 'api'],
 }
 OLD_TITLE = '[audiobookbay] A.Perfect.Shadow.Night.Angel.0.5.Brent.Weeks.M4B'
 
@@ -75,6 +77,9 @@ def assert_identity_cleared(label, book_id, expected_status):
     check(f"{label}: rejected book_id removed", 'book_id' not in profile, f"got: {profile.get('book_id')}")
     check(f"{label}: rejected metadata fields removed",
           not any(k in profile for k in ('author', 'title', 'narrator')), f"got: {sorted(profile)}")
+    check(f"{label}: rejected verdict (confidence, layers) removed",
+          'overall_confidence' not in profile and 'verification_layers_used' not in profile,
+          f"got: {sorted(profile)}")
     check(f"{label}: user/audio language data kept",
           profile.get('languages') == ['en'] and profile.get('detected_language') == 'en',
           f"got: {profile}")
@@ -105,6 +110,25 @@ with tempfile.TemporaryDirectory() as tmp:
           f"got: {response.status_code} {response.get_data(as_text=True)[:200]}")
     for book_id in all_books:
         assert_identity_cleared(f"reject_all book {book_id}", book_id, 'pending')
+
+    print("\n--- An applied fix cannot be rejected ---")
+    conn = database.get_db()
+    c = conn.cursor()
+    applied_book, applied_history = add_proposal(c, 4)
+    c.execute("UPDATE history SET status = 'fixed' WHERE id = ?", (applied_history,))
+    c.execute("UPDATE books SET status = 'fixed', current_title = 'Applied Title' WHERE id = ?", (applied_book,))
+    conn.commit()
+    conn.close()
+    response = client.post(f'/api/reject_fix/{applied_history}')
+    check("reject of a fixed row is refused", response.status_code == 409 and not response.json.get('success'),
+          f"got: {response.status_code} {response.get_data(as_text=True)[:200]}")
+    conn = database.get_db()
+    still = conn.execute('SELECT status FROM history WHERE id = ?', (applied_history,)).fetchone()
+    applied = conn.execute('SELECT current_title, status FROM books WHERE id = ?', (applied_book,)).fetchone()
+    conn.close()
+    check("applied history row (and its receipt link) kept", still is not None and still['status'] == 'fixed')
+    check("applied book untouched", applied['current_title'] == 'Applied Title' and applied['status'] == 'fixed',
+          f"got: {dict(applied)}")
 
 print(f"\nRESULTS: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
