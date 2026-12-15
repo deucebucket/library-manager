@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.175"
+APP_VERSION = "0.9.0-beta.176"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -137,6 +137,7 @@ from library_manager.file_transactions import (
     build_file_inventory,
     inventories_match,
     inventory_digest,
+    load_inventory,
     recover_interrupted_apply_fixes,
     rollback_filesystem_move,
     store_inventory,
@@ -9625,7 +9626,6 @@ def api_undo_all_drastic():
 @app.route('/api/undo/<int:history_id>', methods=['POST'])
 def api_undo(history_id):
     """Undo a fix - rename folder back to original name and restore original tags."""
-    import shutil
     from audio_tagging import restore_tags_from_sidecar
 
     conn = get_db()
@@ -9645,7 +9645,7 @@ def api_undo(history_id):
     # Apply-fix receipts retain the exact object that moved. This matters for a
     # loose audiobook: books.path/history.new_path point at its containing book
     # folder, while undo must move only the original file back.
-    c.execute('''SELECT source_path, destination_path
+    c.execute('''SELECT id, source_path, destination_path, destination_existed
                  FROM file_operations
                  WHERE history_id = ? AND operation_type = 'apply_fix'
                        AND status = 'committed'
@@ -9754,34 +9754,91 @@ def api_undo(history_id):
             logger.warning(f"Could not restore tags during undo: {tag_err}")
             tags_message = " (Tags could not be restored)"
 
-        # Ensure parent directory exists (may have been cleaned up)
-        Path(old_path).parent.mkdir(parents=True, exist_ok=True)
+        # Issue #321: undo is a verified transfer, like apply. Inventory what is
+        # being moved back, move it with the same no-overwrite, boundary-checked
+        # helper apply's rollback uses (which also removes emptied author
+        # folders), then require the restored inventory to match exactly.
+        undo_roots = list(library_paths)
+        if watch_folder:
+            undo_roots.append(watch_resolved)
+        if watch_output_folder:
+            undo_roots.append(watch_out_resolved)
+        # Tags (if any) were restored above and can't be re-embedded, so every
+        # failure below says so instead of claiming the files are unchanged.
+        tags_note = "; the original tags were already restored" if tags_restored else ""
+        recreate_empty = bool(apply_receipt and apply_receipt['destination_existed'])
+        moving_inventory = build_file_inventory(new_path, undo_roots)
+        moved_back, move_detail = rollback_filesystem_move(old_path, new_path, undo_roots)
+        if not moved_back:
+            conn.close()
+            logger.error(f"Undo refused for history {history_id}: {move_detail}")
+            return jsonify({'success': False, 'error': f'Undo refused: {move_detail}{tags_note}'}), 409
 
-        # Rename back to original
-        shutil.move(new_path, old_path)
-        logger.info(f"Undo: Renamed '{new_path}' back to '{old_path}'")
+        def _reverse_undo(reason):
+            """Put the files back at the applied location and report honestly."""
+            back_ok, back_detail = rollback_filesystem_move(
+                new_path, old_path, undo_roots, recreate_empty_destination=False)
+            error = reason
+            if back_ok:
+                error += f"; the files were moved back to the applied location{tags_note}"
+            else:
+                error += f". MANUAL RECOVERY REQUIRED: source={old_path}; destination={new_path} ({back_detail})"
+            conn.close()
+            logger.error(f"Undo for history {history_id}: {error}")
+            return jsonify({'success': False, 'error': error}), 500
 
-        # Clean up empty parent folder if we moved a file
-        if new_path_obj.is_file():
+        try:
+            restored_inventory = build_file_inventory(old_path, undo_roots)
+        except Exception as inventory_error:
+            return _reverse_undo(f"Undo could not verify the restored files ({inventory_error})")
+        if not inventories_match(moving_inventory, restored_inventory):
+            return _reverse_undo("Undo verification failed: restored files did not match what was moved")
+        if recreate_empty and not os.path.exists(new_path):
+            # Apply moved into a folder that already existed empty; leave it as found.
             try:
-                parent = new_path_obj.parent
-                if parent.exists() and not any(parent.iterdir()):
-                    parent.rmdir()
-                    logger.info(f"Undo: Removed empty folder {parent}")
-            except OSError:
+                os.makedirs(new_path, exist_ok=True)
+            except OSError as e:
+                logger.warning(f"Undo: could not recreate pre-existing empty folder {new_path}: {e}")
+        logger.info(f"Undo: Renamed '{new_path}' back to '{old_path}' (inventory verified)")
+
+        # The receipt, history and book rows are one transaction. If it fails,
+        # the files go back to the applied location so disk and database agree.
+        try:
+            if apply_receipt:
+                apply_source_inventory = load_inventory(c, apply_receipt['id'], 'source')
+                store_inventory(c, apply_receipt['id'], 'rollback', restored_inventory,
+                                expected=apply_source_inventory)
+                # The move back is verified either way. If the content differs from
+                # the original source (tags written after apply, or edited since),
+                # say so on the receipt rather than implying a byte-identical restore.
+                if not inventories_match(apply_source_inventory, restored_inventory):
+                    receipt_note = ('Restored files differ from the original source inventory '
+                                    '(content changed after apply, e.g. embedded tags)')
+                    tags_message += f" Note: {receipt_note.lower()}."
+                else:
+                    receipt_note = None
+                c.execute('''UPDATE file_operations
+                             SET status = 'rolled_back', rollback_digest = ?, error_message = ?,
+                                 updated_at = CURRENT_TIMESTAMP
+                             WHERE id = ?''', (inventory_digest(restored_inventory), receipt_note,
+                                               apply_receipt['id']))
+
+            # Update history record
+            c.execute('''UPDATE history SET status = 'undone', error_message = ?
+                         WHERE id = ?''', (f'Manually undone by user{tags_message}', history_id))
+
+            # Update book record back to original - use 'protected' status so deep rescan won't re-queue
+            c.execute('''UPDATE books SET
+                         current_author = ?, current_title = ?, path = ?, status = 'protected'
+                         WHERE id = ?''',
+                      (record['old_author'], record['old_title'], old_path, record['book_id']))
+            conn.commit()
+        except Exception as db_error:
+            try:
+                conn.rollback()
+            except Exception:
                 pass
-
-        # Update history record
-        c.execute('''UPDATE history SET status = 'undone', error_message = ?
-                     WHERE id = ?''', (f'Manually undone by user{tags_message}', history_id))
-
-        # Update book record back to original - use 'protected' status so deep rescan won't re-queue
-        c.execute('''UPDATE books SET
-                     current_author = ?, current_title = ?, path = ?, status = 'protected'
-                     WHERE id = ?''',
-                  (record['old_author'], record['old_title'], old_path, record['book_id']))
-
-        conn.commit()
+            return _reverse_undo(f"Undo could not be recorded ({db_error})")
         conn.close()
 
         return jsonify({
