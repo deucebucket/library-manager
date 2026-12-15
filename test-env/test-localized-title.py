@@ -51,6 +51,14 @@ for original, candidate, lang, ok in [
         ("Neuromancer", "Neuromancer (Roman)", 'de', False),
         ("Harry Potter and the Philosopher's Stone", "Harry Potter und der Stein der Weisen", 'de', True),
         ("Dune", "Der Wüstenplanet", 'de', True),
+        # Re-review: translations that keep the original name add target words.
+        ("Foundation", "Foundation: Die Stiftung", 'de', True),
+        ("Wool", "Wool: Die Kolonie", 'de', True),
+        ("Atomic Habits", "Atomic Habits: Die kleinen Gewohnheiten", 'de', True),
+        ("Hyperion", "Hyperion: Die Gesänge", 'de', True),
+        ("Dune", "Dune - Wüstenplanet", 'de', True),
+        ("Mistborn", "Mistborn: El imperio final", 'es', True),
+        ("Dune", "Dune: The Messiah", 'de', False),                       # added words are English
 ]:
     got, reason = tl.check_localized_title(original, candidate, lang)
     check(f"{lang}: {candidate[:30]!r} for {original!r} -> {ok}", got is ok, f"got: {got} ({reason})")
@@ -119,6 +127,16 @@ check("after switching model the new model is asked (miss not cached across slot
 res = tl.find_localized_title("Dune", "Frank Herbert", 'de', {'localization_provider': 'ollama', 'localization_model': 'tiny'},
                               [('ai', strong)])
 check("same slot still served from cache", res.get('title') is None, f"got: {res}")
+
+# Re-review: with no dedicated slot, the chain and the chain's models are the slot.
+for label, change in [("text_provider_chain", {'text_provider_chain': ['ollama']}),
+                      ("ai_provider", {'ai_provider': 'ollama'}),
+                      ("chain model (ollama_model)", {'ollama_model': 'big'})]:
+    tl.clear_cache()
+    base = {'text_provider_chain': ['gemini'], 'ai_provider': 'gemini', 'ollama_model': 'tiny'}
+    tl.find_localized_title("Dune", "Frank Herbert", 'de', base, [('ai', weak)])
+    res = tl.find_localized_title("Dune", "Frank Herbert", 'de', {**base, **change}, [('ai', strong)])
+    check(f"changing {label} asks again", res.get('title') == 'Der Wüstenplanet', f"got: {res}")
 
 
 print("\n--- Model slot ---")
@@ -307,6 +325,30 @@ with tempfile.TemporaryDirectory() as tmp:
           f"got: {captured.get('languages')}")
     check("a concurrent edit makes /use refuse (409)", r.status_code == 409, f"got: {r.status_code}")
     check("a concurrent edit is not overwritten", ender_title == "Ender's Game", f"got: {ender_title}")
+
+    # Re-review: the guard covers every field the path is built from, not just title/author.
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE history SET new_author = 'Orson Scott Card' WHERE id = ?", (ender_fix,))
+    conn.commit()
+    conn.close()
+
+    def lookup_then_edit_narrator(*a, **k):
+        result = real_lookup(*a, **k)
+        conn2 = sqlite3.connect(db_path)
+        conn2.execute("UPDATE history SET new_narrator = 'Stefan Rudnicki' WHERE id = ?", (ender_fix,))
+        conn2.commit()
+        conn2.close()
+        return result
+    app_module._lookup_localized_title = lookup_then_edit_narrator
+    r = client.post(f'/api/localized_title/{ender_fix}/use', json={'title': 'Das große Spiel'})
+    app_module._lookup_localized_title = real_lookup
+    conn = sqlite3.connect(db_path)
+    narrator, ender_title = conn.execute('SELECT new_narrator, new_title FROM history WHERE id = ?',
+                                         (ender_fix,)).fetchone()
+    conn.close()
+    check("a concurrent narrator edit makes /use refuse (409)", r.status_code == 409, f"got: {r.status_code}")
+    check("the narrator edit survives and the title is unchanged",
+          narrator == 'Stefan Rudnicki' and ender_title == "Ender's Game", f"got: {narrator}, {ender_title}")
 
     print("\n--- Pages ---")
     for page in ('/library', '/history'):

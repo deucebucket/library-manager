@@ -11,10 +11,12 @@ callers. Every answer is checked before it is offered, because an LLM asked for
 an "official" title will sometimes invent one.
 """
 import logging
+import re
 import threading
 from collections import OrderedDict
 
 from library_manager.utils.title_language import (
+    _TITLE_FUNCTION_WORDS,
     _has_non_latin_letters,
     _normalize,
     detect_title_language,
@@ -46,6 +48,9 @@ def _cache_key(title, author, language, config):
         (config.get('localization_model') or '').strip(),
         tuple(config.get('text_provider_chain') or ()),
         (config.get('ai_provider') or '').strip().lower(),
+        # With no dedicated slot the chain's own models answer.
+        tuple((config.get(k) or '').strip() for k in (
+            'gemini_model', 'openrouter_model', 'ollama_model', 'openai_compatible_model')),
     )
     return ((title or '').strip().lower(), (author or '').strip().lower(), language, slot)
 
@@ -53,6 +58,22 @@ def _cache_key(title, author, language, config):
 def clear_cache():
     with _cache_lock:
         _cache.clear()
+
+
+def _added_words_point_at(original_title, candidate, language):
+    """True when the words a candidate ADDS to the original are in ``language``.
+
+    A translation that keeps the original name ("Foundation: Die Stiftung",
+    "Dune - Wüstenplanet") adds a target-language article or an accented word.
+    Lookalikes such as "die" are no evidence for a title on its own, but one
+    the translation added next to the original is. "Dune: Messiah" adds an
+    English word, so it still counts as a different book.
+    """
+    original = set(re.findall(r"[^\W\d_]+", (original_title or '').lower()))
+    added = set(re.findall(r"[^\W\d_]+", candidate.lower())) - original
+    if added & _TITLE_FUNCTION_WORDS.get(language, set()):
+        return True
+    return any(not word.isascii() for word in added)
 
 
 def check_localized_title(original_title, candidate, language):
@@ -79,7 +100,8 @@ def check_localized_title(original_title, candidate, language):
         # when nothing in the title points at the target language.
         return False, f'looks_{detected}'
     original_words = title_words(original_title)
-    if original_words and original_words <= title_words(candidate) and not target_evidence:
+    if (original_words and original_words <= title_words(candidate) and not target_evidence
+            and not _added_words_point_at(original_title, candidate, language)):
         # "Dune" -> "Dune: Messiah": every original word kept, nothing of the
         # target language added. A different book or a subtitle, not a translation.
         return False, 'not_translated'

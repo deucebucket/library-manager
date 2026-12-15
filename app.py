@@ -9467,10 +9467,13 @@ def api_use_localized_title(history_id):
 
         # Only if the fix is still exactly what was looked up: the lookup can
         # take a while, and an edit or apply in between must win.
+        # Every field the path was built from is part of the guard.
+        guarded = ('new_title', 'new_author', 'new_series', 'new_series_num', 'new_narrator',
+                   'new_year', 'new_edition', 'new_variant', 'new_path')
         c.execute('''UPDATE history SET new_title = ?, new_path = ?
-                     WHERE id = ? AND status = 'pending_fix'
-                       AND new_title IS ? AND new_author IS ?''',
-                  (wanted, str(new_path), history_id, row['new_title'], row['new_author']))
+                     WHERE id = ? AND status = 'pending_fix' AND '''
+                  + ' AND '.join(f'{col} IS ?' for col in guarded),
+                  (wanted, str(new_path), history_id, *[row[col] for col in guarded]))
         if c.rowcount != 1:
             conn.rollback()
             return jsonify({'success': False, 'error': 'The fix changed while retitling; reload and try again'}), 409
