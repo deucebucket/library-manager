@@ -16,23 +16,12 @@ from library_manager.database import insert_history_entry
 from library_manager.providers import is_circuit_open, API_CIRCUIT_BREAKER
 from library_manager.utils.naming import calculate_title_similarity
 from library_manager.utils.path_safety import build_new_path
+from library_manager.utils.title_language import detect_title_language as _detect_title_language
 
 logger = logging.getLogger(__name__)
 
 
 # Language detection for multi-language naming
-def _detect_title_language(text):
-    """Detect language from title text."""
-    if not text or len(text) < 3:
-        return None
-    try:
-        from langdetect import detect, DetectorFactory
-        DetectorFactory.seed = 0
-        return detect(text)
-    except Exception:
-        return None
-
-
 def process_layer_3_audio(
     config: Dict,
     get_db: Callable,
@@ -248,7 +237,7 @@ def process_layer_3_audio(
                     logger.warning(f"[LAYER 3] Book path {book_path} not under any configured library, guessing lib_path={lib_path}")
 
                 # Detect language for multi-language naming
-                lang_code = _detect_title_language(new_title)
+                lang_code = _detect_title_language(new_title, config.get('preferred_language', 'en'))
                 new_path = build_new_path(lib_path, new_author, new_title,
                                           series=new_series, series_num=new_series_num,
                                           narrator=new_narrator, language_code=lang_code, config=config)

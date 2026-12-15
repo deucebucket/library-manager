@@ -123,6 +123,8 @@ Notes:
 - Custom templates also support `{language}` (full name), `{lang_code}`, and `{lang_flag}` (flag emoji).
 - Three-letter codes from Skaldleita (`eng`, `ger`) are normalized to two-letter internally; the Code Format setting only controls output.
 
+**How a book's language is decided.** A series language override wins; next comes a language actually detected from the audio (your *Detect language from audio* setting or Skaldleita's audio detection); otherwise the matched metadata record's language or a guess from the title is used. The edition language attached to a Skaldleita *audio* match is not used, because one recording can match editions in several languages. Title guesses are evidence-gated: your preferred language and non-Latin scripts are accepted, but another Latin-script language needs a function word in the title (`Der Herr der Ringe` → German; `Alien: Covenant Origins` → unknown, not Dutch) or, for languages LM has no word list for, a letter distinctive to that language (`Pán prstenů` → Czech; a generic accent as in `Pokémon` is not enough). A book whose language stays unknown gets no language tag (with `top_folder` it stays at `Author/Title` outside the language folders) and isn't counted in the multi-language prompt; set a series override or edit the book's languages to place it.
+
 ### Series Language Overrides
 
 Settings > Library > **Series Language Overrides**: lock a series to a language (e.g. the German edition of Mistborn → `de`). Books in a locked series skip audio/title language detection entirely. Set to `auto` (or remove the override) to detect per book again. Only applies when the book's series is known. API: `GET/POST/DELETE /api/series-language-overrides`.

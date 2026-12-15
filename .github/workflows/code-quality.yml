@@ -75,6 +75,8 @@ jobs:
           python test-env/test-read-only-service.py
           python test-env/test-reject-fix-identity.py
 
+          python test-env/test-language-evidence.py
+
   version-check:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
