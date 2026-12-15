@@ -370,20 +370,20 @@ def recover_interrupted_apply_fixes(get_db, config):
     return {'recovered': recovered, 'manual_recovery': manual}
 
 
-def mark_undo_started(cursor, history_id, operation_id, moving_inventory):
-    """Persist the undo intent before any file moves back (Issue #327).
+def mark_undo_started(cursor, history_id, operation_id):
+    """Claim a fix for undo before anything touches its files (Issue #327).
 
     ``operation_id`` is the apply receipt (or, for a fix applied before
     receipts existed, an ``undo_fix`` receipt with the same orientation:
-    source = original location, destination = applied location). The
-    inventory of what is about to move back is stored as phase ``undo``.
-    Returns False if the history row is no longer ``fixed`` (a concurrent undo).
+    source = original location, destination = applied location). The caller
+    stores the inventory of what is about to move as phase ``undo`` before
+    the move. Returns False if the history row is no longer ``fixed``
+    (a concurrent undo, or already undone).
     """
     cursor.execute("UPDATE history SET status = 'undoing' WHERE id = ? AND status = 'fixed'",
                    (history_id,))
     if cursor.rowcount != 1:
         return False
-    store_inventory(cursor, operation_id, 'undo', moving_inventory)
     cursor.execute('''UPDATE file_operations SET status = 'undoing',
                              updated_at = CURRENT_TIMESTAMP
                       WHERE id = ?''', (operation_id,))
@@ -391,9 +391,20 @@ def mark_undo_started(cursor, history_id, operation_id, moving_inventory):
 
 
 def mark_undo_abandoned(cursor, history_id, operation_id, prior_operation_status, message=None):
-    """The files are back at the applied location: the fix stands, Undo can be retried."""
-    cursor.execute('UPDATE file_operations SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-                   (prior_operation_status, operation_id))
+    """The files are at the applied location: the fix stands, Undo can be retried.
+
+    ``prior_operation_status`` None means the receipt only existed for this
+    undo attempt (a pre-receipt fix): it is removed rather than left behind
+    as a stale "failed" receipt on a fix that still stands.
+    """
+    cursor.execute("DELETE FROM file_operation_inventory WHERE operation_id = ? AND phase = 'undo'",
+                   (operation_id,))
+    if prior_operation_status is None:
+        cursor.execute('DELETE FROM file_operation_inventory WHERE operation_id = ?', (operation_id,))
+        cursor.execute('DELETE FROM file_operations WHERE id = ?', (operation_id,))
+    else:
+        cursor.execute('UPDATE file_operations SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+                       (prior_operation_status, operation_id))
     cursor.execute("UPDATE history SET status = 'fixed', error_message = COALESCE(?, error_message) "
                    "WHERE id = ?", (message, history_id))
 
@@ -437,7 +448,7 @@ def record_undo_completion(cursor, history_row, operation_id, restored_inventory
     return receipt_note
 
 
-def recover_interrupted_undos(get_db, config):
+def recover_interrupted_undos(get_db, config, history_id=None):
     """Reconcile History Undo rows left in ``undoing`` by a hard kill (Issue #327).
 
     The undo stores what it is about to move back (phase ``undo``) before the
@@ -448,6 +459,10 @@ def recover_interrupted_undos(get_db, config):
     * files at the original location and they match the stored inventory ->
       the move finished; complete the undo records.
     * anything else -> manual recovery (both or neither path, or a mismatch).
+
+    A row whose library root is missing (an unmounted share) is left alone
+    for a later start. ``history_id`` limits the pass to one row (used by
+    Undo itself when it fails unexpectedly).
     """
     configured_roots = list(config.get('library_paths', []))
     configured_roots.extend([config.get('watch_folder', ''), config.get('watch_output_folder', '')])
@@ -464,12 +479,24 @@ def recover_interrupted_undos(get_db, config):
                           SELECT MAX(candidate.id) FROM file_operations candidate
                           WHERE candidate.history_id = h.id AND candidate.status = 'undoing'
                       )
-                      WHERE h.status = 'undoing' ''')
+                      WHERE h.status = 'undoing' AND (? IS NULL OR h.id = ?)''',
+                   (history_id, history_id))
     rows = cursor.fetchall()
 
     finished = 0
     reverted = 0
     manual = 0
+    waiting = 0
+
+    def root_missing(path):
+        resolved = path.resolve(strict=False)
+        for root in roots:
+            try:
+                resolved.relative_to(root)
+            except ValueError:
+                continue
+            return not root.is_dir()
+        return False
 
     def manual_recovery(row, message):
         if row['operation_id'] is not None:
@@ -491,13 +518,19 @@ def recover_interrupted_undos(get_db, config):
             manual += 1
             continue
 
+        if root_missing(original) or root_missing(applied):
+            logger.warning("Interrupted undo for history %s: library root not available; "
+                           "leaving it for the next start", row['id'])
+            waiting += 1
+            continue
+
         expected = load_inventory(cursor, row['operation_id'], 'undo')
         recreate_empty = bool(row['operation_destination_existed'])
         original_exists = original.exists() or original.is_symlink()
         applied_exists = applied.exists() or applied.is_symlink()
         applied_is_leftover = (applied_exists and recreate_empty and applied.is_dir()
                                and not any(applied.iterdir()))
-        prior_status = 'committed' if row['operation_type'] == 'apply_fix' else 'failed'
+        prior_status = 'committed' if row['operation_type'] == 'apply_fix' else None
 
         if applied_exists and not applied_is_leftover and not original_exists:
             mark_undo_abandoned(cursor, row['id'], row['operation_id'], prior_status,
@@ -535,7 +568,10 @@ def recover_interrupted_undos(get_db, config):
 
     conn.commit()
     conn.close()
-    if finished or reverted or manual:
-        logger.warning("Interrupted undo recovery: %s completed, %s left applied, %s need manual recovery",
-                       finished, reverted, manual)
-    return {'completed': finished, 'reverted': reverted, 'manual_recovery': manual}
+    if finished or reverted or manual or waiting:
+        logger.warning("Interrupted undo recovery: %s completed, %s left applied, %s need manual recovery, "
+                       "%s waiting for their library", finished, reverted, manual, waiting)
+    result = {'completed': finished, 'reverted': reverted, 'manual_recovery': manual}
+    if waiting:
+        result['waiting'] = waiting
+    return result

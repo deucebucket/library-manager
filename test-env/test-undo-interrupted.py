@@ -24,6 +24,7 @@ from library_manager.file_transactions import (  # noqa: E402
     mark_undo_started,
     recover_interrupted_undos,
     rollback_filesystem_move,
+    store_inventory,
 )
 
 passed = 0
@@ -77,8 +78,10 @@ def start_undo_marker(case, operation_id=None):
     """Exactly what api_undo persists before it moves anything."""
     conn = database.get_db()
     c = conn.cursor()
+    op = operation_id or case['op_id']
     inv = build_file_inventory(case['applied'], [case['library_root']])
-    assert mark_undo_started(c, case['history_id'], operation_id or case['op_id'], inv)
+    assert mark_undo_started(c, case['history_id'], op)
+    store_inventory(c, op, 'undo', inv)
     conn.commit()
     conn.close()
 
@@ -203,7 +206,145 @@ with tempfile.TemporaryDirectory() as tmp:
     check("409 and nothing moved", response.status_code == 409 and case['applied'].exists()
           and not case['source'].exists() and history['status'] == 'undoing', response.get_json())
 
-print("7. Startup wiring")
+print("7. Reviewer findings")
+# 7a. DB failure after restoring into a folder that existed empty before apply:
+#     the reverse must not trip over a recreated empty folder.
+with tempfile.TemporaryDirectory() as tmp:
+    case = applied_case(tmp, destination_exists=True)
+    with patch.object(app_module, 'record_undo_completion', side_effect=RuntimeError('disk full')):
+        payload = undo(case).get_json()
+    history, book, op = rows(case)
+    check("empty-destination DB failure: files back at the applied location",
+          case['applied'].exists() and any(case['applied'].iterdir()) and not case['source'].exists(), payload)
+    check("empty-destination DB failure: fix stands, receipt committed, no false manual recovery",
+          history['status'] == 'fixed' and op['status'] == 'committed'
+          and 'MANUAL RECOVERY' not in payload.get('error', ''), (history['status'], op['status'], payload))
+
+# 7b. A second Undo is refused before it touches tags.
+with tempfile.TemporaryDirectory() as tmp:
+    case = applied_case(tmp)
+    conn = database.get_db()
+    conn.execute("UPDATE history SET status = 'undoing' WHERE id = ?", (case['history_id'],))
+    conn.commit()
+    conn.close()
+    import audio_tagging
+    with patch.object(audio_tagging, 'restore_tags_from_sidecar') as restore:
+        response = undo(case)
+    check("second Undo: 409 without restoring tags", response.status_code == 409 and not restore.called,
+          (response.status_code, restore.called))
+
+# 7c. Library root not mounted at startup: leave the row for a later start.
+with tempfile.TemporaryDirectory() as tmp:
+    case = applied_case(tmp)
+    start_undo_marker(case)
+    unmounted = Path(tmp) / 'library-unmounted'
+    case['library_root'].rename(unmounted)
+    result = recover_interrupted_undos(database.get_db, config(case))
+    history, _, _ = rows(case)
+    check("unmounted root: left as undoing", history['status'] == 'undoing' and result.get('waiting') == 1, result)
+    unmounted.rename(case['library_root'])
+    result = recover_interrupted_undos(database.get_db, config(case))
+    history, _, _ = rows(case)
+    check("once mounted: reconciled", history['status'] == 'fixed' and result['reverted'] == 1, result)
+
+# 7d. An unexpected error mid-undo is reconciled at once, not left 'undoing'.
+for when in ('before the move', 'after the move'):
+    with tempfile.TemporaryDirectory() as tmp:
+        case = applied_case(tmp)
+        real_move = app_module.rollback_filesystem_move
+
+        def boom_before(*a, **k):
+            raise RuntimeError('unexpected')
+
+        def boom_after(*a, **k):
+            out = real_move(*a, **k)
+            raise RuntimeError('unexpected')
+        with patch.object(app_module, 'rollback_filesystem_move',
+                          side_effect=boom_before if when == 'before the move' else boom_after):
+            response = undo(case)
+        history, book, _ = rows(case)
+        expected = 'fixed' if when == 'before the move' else 'undone'
+        check(f"unexpected error {when}: settled as {expected}",
+              response.status_code == 500 and history['status'] == expected, (response.status_code, history['status']))
+        if expected == 'undone':
+            check("... and the book points at the original path", book['path'] == str(case['source']))
+
+# 7e. An abandoned legacy undo leaves no stale receipt behind.
+with tempfile.TemporaryDirectory() as tmp:
+    case = fixtures.create_case(Path(tmp))
+    case['applied'] = case['destination']
+    case['applied'].parent.mkdir(parents=True, exist_ok=True)
+    case['source'].rename(case['applied'])
+    conn = database.get_db()
+    conn.execute("UPDATE history SET status = 'fixed' WHERE id = ?", (case['history_id'],))
+    conn.execute("UPDATE books SET path = ? WHERE id = ?", (str(case['applied']), case['book_id']))
+    conn.commit()
+    conn.close()
+    with patch.object(app_module, 'rollback_filesystem_move', return_value=(False, 'refused for test')):
+        payload = undo(case).get_json()
+    history, _, op = rows(case)
+    check("legacy refused undo: fix stands, no leftover receipt", history['status'] == 'fixed' and op is None,
+          (history['status'], dict(op) if op else None))
+
+# 7f. Refused move / verification failure leave the receipt as it was.
+with tempfile.TemporaryDirectory() as tmp:
+    case = applied_case(tmp)
+    with patch.object(app_module, 'rollback_filesystem_move', return_value=(False, 'refused for test')):
+        undo(case)
+    history, _, op = rows(case)
+    conn = database.get_db()
+    undo_rows = conn.execute("SELECT COUNT(*) FROM file_operation_inventory WHERE operation_id = ? AND phase = 'undo'",
+                             (op['id'],)).fetchone()[0]
+    conn.close()
+    check("refused move: fixed / committed, undo inventory cleared",
+          history['status'] == 'fixed' and op['status'] == 'committed' and undo_rows == 0,
+          (history['status'], op['status'], undo_rows))
+with tempfile.TemporaryDirectory() as tmp:
+    case = applied_case(tmp)
+    with patch.object(app_module, 'inventories_match', return_value=False):
+        undo(case)
+    history, _, op = rows(case)
+    check("verification failure: fixed / committed, files at the applied location",
+          history['status'] == 'fixed' and op['status'] == 'committed' and case['applied'].exists())
+
+# 7g. Recovery edge cases.
+with tempfile.TemporaryDirectory() as tmp:
+    case = applied_case(tmp, destination_exists=True)
+    start_undo_marker(case)
+    ok, _ = rollback_filesystem_move(case['source'], case['applied'], [case['library_root']])
+    assert ok
+    result = recover_interrupted_undos(database.get_db, config(case))
+    check("recovery recreates a folder that existed empty before apply",
+          result['completed'] == 1 and case['applied'].is_dir() and not any(case['applied'].iterdir()), result)
+with tempfile.TemporaryDirectory() as tmp:
+    case = applied_case(tmp, destination_exists=True)
+    start_undo_marker(case)
+    ok, _ = rollback_filesystem_move(case['source'], case['applied'], [case['library_root']],
+                                     recreate_empty_destination=True)
+    assert ok
+    result = recover_interrupted_undos(database.get_db, config(case))
+    check("an empty pre-existing folder at the applied path counts as moved", result['completed'] == 1, result)
+with tempfile.TemporaryDirectory() as tmp:
+    case = applied_case(tmp)
+    start_undo_marker(case)
+    other = Path(tmp) / 'elsewhere'
+    other.mkdir()
+    result = recover_interrupted_undos(database.get_db, {**config(case), 'library_paths': [str(other)]})
+    history, _, _ = rows(case)
+    check("paths outside the configured roots -> manual, nothing moved",
+          result['manual_recovery'] == 1 and history['status'] == 'error' and case['applied'].exists(), result)
+with tempfile.TemporaryDirectory() as tmp:
+    case = applied_case(tmp)
+    conn = database.get_db()
+    conn.execute("UPDATE history SET status = 'undoing' WHERE id = ?", (case['history_id'],))
+    conn.commit()
+    conn.close()
+    result = recover_interrupted_undos(database.get_db, config(case))
+    history, _, _ = rows(case)
+    check("'undoing' with no undo receipt -> manual", result['manual_recovery'] == 1 and history['status'] == 'error',
+          result)
+
+print("8. Startup wiring")
 source = (HERE.parent / 'app.py').read_text()
 check("startup runs recover_interrupted_undos", 'recover_interrupted_undos(get_db, load_config())' in source)
 

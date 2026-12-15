@@ -9773,6 +9773,44 @@ def api_undo(history_id):
             'error': 'Safety block: path is outside library boundary'
         }), 403
 
+    undo_roots = list(library_paths)
+    if watch_folder:
+        undo_roots.append(watch_resolved)
+    if watch_output_folder:
+        undo_roots.append(watch_out_resolved)
+
+    # Issue #327: take the 'undoing' marker before anything touches the files
+    # (tag restore included), so a concurrent second Undo is refused up front
+    # and startup recovery can finish or reverse a hard-killed undo.
+    if apply_receipt:
+        undo_operation_id = apply_receipt['id']
+        undo_prior_status = 'committed'
+    else:
+        # Fix applied before receipts existed: same orientation as an apply
+        # receipt (source = original, destination = applied location).
+        c.execute('''INSERT INTO file_operations
+                     (history_id, book_id, operation_type, source_path, destination_path,
+                      database_destination, status, destination_existed)
+                     VALUES (?, ?, 'undo_fix', ?, ?, ?, 'preparing', 0)''',
+                  (history_id, record['book_id'], str(old_path), str(new_path), str(new_path)))
+        undo_operation_id = c.lastrowid
+        undo_prior_status = None  # nothing to keep if the undo is abandoned
+    if not mark_undo_started(c, history_id, undo_operation_id):
+        conn.rollback()
+        conn.close()
+        return jsonify({'success': False,
+                        'error': 'This fix is not in an undoable state (already undone or being undone)'}), 409
+    conn.commit()
+
+    def _abandon_undo():
+        """The files are at the applied location: the fix stands."""
+        try:
+            mark_undo_abandoned(c, history_id, undo_operation_id, undo_prior_status)
+            conn.commit()
+        except Exception as mark_error:
+            # Startup recovery reconciles the 'undoing' row from the files on disk.
+            logger.error(f"Undo for history {history_id}: could not clear undo marker: {mark_error}")
+
     try:
         new_path_obj = Path(new_path)
 
@@ -9805,47 +9843,14 @@ def api_undo(history_id):
         # being moved back, move it with the same no-overwrite, boundary-checked
         # helper apply's rollback uses (which also removes emptied author
         # folders), then require the restored inventory to match exactly.
-        undo_roots = list(library_paths)
-        if watch_folder:
-            undo_roots.append(watch_resolved)
-        if watch_output_folder:
-            undo_roots.append(watch_out_resolved)
         # Tags (if any) were restored above and can't be re-embedded, so every
         # failure below says so instead of claiming the files are unchanged.
         tags_note = "; the original tags were already restored" if tags_restored else ""
         recreate_empty = bool(apply_receipt and apply_receipt['destination_existed'])
         moving_inventory = build_file_inventory(new_path, undo_roots)
-
-        # Issue #327: persist the undo intent (and what is about to move) before
-        # the move, so startup recovery can finish or reverse a hard-killed undo.
-        if apply_receipt:
-            undo_operation_id = apply_receipt['id']
-            undo_prior_status = 'committed'
-        else:
-            # Fix applied before receipts existed: same orientation as an apply
-            # receipt (source = original, destination = applied location).
-            c.execute('''INSERT INTO file_operations
-                         (history_id, book_id, operation_type, source_path, destination_path,
-                          database_destination, status, destination_existed)
-                         VALUES (?, ?, 'undo_fix', ?, ?, ?, 'preparing', 0)''',
-                      (history_id, record['book_id'], str(old_path), str(new_path), str(new_path)))
-            undo_operation_id = c.lastrowid
-            undo_prior_status = 'failed'
-        if not mark_undo_started(c, history_id, undo_operation_id, moving_inventory):
-            conn.rollback()
-            conn.close()
-            return jsonify({'success': False,
-                            'error': 'This fix is not in an undoable state (already undone or being undone)'}), 409
+        # What is about to move, for startup recovery to verify against.
+        store_inventory(c, undo_operation_id, 'undo', moving_inventory)
         conn.commit()
-
-        def _abandon_undo():
-            """The files are at the applied location again: the fix stands."""
-            try:
-                mark_undo_abandoned(c, history_id, undo_operation_id, undo_prior_status)
-                conn.commit()
-            except Exception as mark_error:
-                # Startup recovery reconciles the 'undoing' row from the files on disk.
-                logger.error(f"Undo for history {history_id}: could not clear undo marker: {mark_error}")
 
         moved_back, move_detail = rollback_filesystem_move(old_path, new_path, undo_roots)
         if not moved_back:
@@ -9882,12 +9887,6 @@ def api_undo(history_id):
             return _reverse_undo(f"Undo could not verify the restored files ({inventory_error})")
         if not inventories_match(moving_inventory, restored_inventory):
             return _reverse_undo("Undo verification failed: restored files did not match what was moved")
-        if recreate_empty and not os.path.exists(new_path):
-            # Apply moved into a folder that already existed empty; leave it as found.
-            try:
-                os.makedirs(new_path, exist_ok=True)
-            except OSError as e:
-                logger.warning(f"Undo: could not recreate pre-existing empty folder {new_path}: {e}")
         logger.info(f"Undo: Renamed '{new_path}' back to '{old_path}' (inventory verified)")
 
         # The receipt, history and book rows are one transaction. If it fails,
@@ -9905,6 +9904,14 @@ def api_undo(history_id):
                 pass
             return _reverse_undo(f"Undo could not be recorded ({db_error})")
         conn.close()
+        # Only once the undo is committed: a recreated folder at the applied
+        # path would make a reverse above see both paths and refuse.
+        if recreate_empty and not os.path.exists(new_path):
+            # Apply moved into a folder that already existed empty; leave it as found.
+            try:
+                os.makedirs(new_path, exist_ok=True)
+            except OSError as e:
+                logger.warning(f"Undo: could not recreate pre-existing empty folder {new_path}: {e}")
 
         return jsonify({
             'success': True,
@@ -9913,8 +9920,18 @@ def api_undo(history_id):
         })
 
     except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         conn.close()
         logger.error(f"Undo failed: {e}")
+        # Settle the 'undoing' marker from what is actually on disk now, the
+        # same way startup does, instead of leaving it until the next restart.
+        try:
+            recover_interrupted_undos(get_db, config, history_id=history_id)
+        except Exception as recover_error:
+            logger.error(f"Undo for history {history_id}: could not reconcile: {recover_error}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
