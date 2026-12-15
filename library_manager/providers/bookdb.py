@@ -35,6 +35,7 @@ from library_manager.utils.voice_embedding import (
     extract_voice_embedding_from_clip,
 )
 from library_manager.utils.audio import build_limited_ffmpeg_command
+from library_manager.utils.validation import strip_credit_bleed
 from library_manager.utils.skaldleita_identity import (
     provider_skaldleita_identity, skaldleita_identity, canonical_skaldleita_source_url,
 )
@@ -166,6 +167,10 @@ def _sanitize_api_response(data, context='bookdb'):
             # Truncate oversized fields
             if len(value) > MAX_FIELD_LENGTH:
                 value = value[:MAX_FIELD_LENGTH]
+            # Issue #319: names/titles parsed from a spoken intro can carry the
+            # next sentence ("Perfect Shadow. Created"); they become folder names.
+            if context == 'SKALDLEITA' and key in ('title', 'narrator'):
+                value = strip_credit_bleed(value, key)
             # Log if sanitization changed the value
             if value != original:
                 logger.warning(f"[{context}] Sanitized '{key}': {original[:100]!r} → {value[:100]!r}")

@@ -425,3 +425,57 @@ __all__ = [
     'is_valid_title_for_recommendation',
     'looks_like_asin',
 ]
+
+
+# Issue #319: words that start the next sentence of an audiobook intro, never a
+# name ("Read by Kate Redding. Chapter One", "... Margolin For These with Love").
+_CREDIT_WORDS = (
+    'created', 'written', 'narrated', 'read', 'performed', 'presented', 'presents',
+    'produced', 'directed', 'adapted', 'translated', 'copyright', 'published',
+    'chapter', 'prologue', 'epilogue', 'part', 'book', 'unabridged', 'abridged',
+    'introduction', 'foreword',
+)
+_NARRATOR_BLEED_WORDS = set(_CREDIT_WORDS) | {
+    'for', 'with', 'the', 'these', 'this', 'that', 'from', 'welcome', 'tales',
+}
+_TITLE_BLEED_RE = re.compile(r'\.\s+(?:' + '|'.join(_CREDIT_WORDS) + r')\b.*$', re.IGNORECASE)
+
+
+def strip_credit_bleed(value, field):
+    """Cut transcript text that ran past the end of a narrator or title.
+
+    Skaldleita parses these from spoken intros, and a missed sentence boundary
+    glues the next words on ("Perfect Shadow. Created", "Kate Redding T"). The
+    value becomes a folder name, so trim only text that cannot belong to it.
+    """
+    if not value or not isinstance(value, str):
+        return value
+    text = value.strip()
+
+    if field == 'title':
+        return _TITLE_BLEED_RE.sub('', text).strip() or text
+
+    if field != 'narrator':
+        return text
+
+    tokens = text.split()
+    kept = []
+    for index, token in enumerate(tokens):
+        word = token.strip('.,;:!?')
+        if index > 0:
+            if word.lower() in _NARRATOR_BLEED_WORDS:
+                break
+            # An ALL-CAPS word after a normally capitalized name is the next
+            # heading ("Kate Redding TALES Prologue"), not part of the name.
+            if len(word) > 1 and word.isupper() and not all(t.isupper() for t in kept):
+                break
+        kept.append(token)
+        # A sentence ends after a full word (not an initial like "R.").
+        if token.endswith('.') and len(word) > 1 and index + 1 < len(tokens):
+            break
+    # A trailing bare capital is a clipped word ("Kate Redding T"), unless the
+    # name would be left with a single word ("Malcolm X").
+    if len(kept) > 2 and len(kept[-1]) == 1 and kept[-1].isupper():
+        kept.pop()
+    cleaned = ' '.join(kept).rstrip('.,;: ')
+    return cleaned or text
