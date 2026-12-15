@@ -211,6 +211,8 @@ _NO_IDENTITY_PATH_WORDS = {
     'unknown', 'none', 'null', 'audiobook', 'audiobooks', 'audio', 'book', 'books',
     'unabridged', 'abridged', 'various', 'author', 'authors', 'title', 'untitled',
     'part', 'disc', 'chapter', 'track', 'tracks', 'new', 'unsorted', 'misc',
+    'download', 'downloads', 'torrent', 'torrents', 'complete', 'completed', 'collection',
+    'ripped', 'library', 'media', 'files', 'folder', 'temp', 'incoming', 'sorted', 'audiobookbay',
 }
 
 
@@ -260,7 +262,9 @@ def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: 
     overlap = significant_ai_words & path_hint_words
 
     # If no overlap at all and we have significant words from both, this is suspicious
-    if len(significant_ai_words) >= 2 and len(path_hint_words) >= 2 and not overlap:
+    # One distinctive word is enough to contradict an answer ("Unknown - Dune" vs
+    # Mistborn): placeholders and junk are already filtered out above (#326 review).
+    if len(significant_ai_words) >= 2 and path_hint_words and not overlap:
         logger.warning(f"[SANITY CHECK] AI result has NO overlap with path info!")
         logger.warning(f"  AI: {result.get('author')} - {result.get('title')}")
         logger.warning(f"  Path hint: {folder_hint}")

@@ -65,5 +65,20 @@ r = run('Brent Weeks', 'Perfect Shadow', 'None - [audiobookbay] A.Perfect.Shadow
 check("torrent-named folder with overlap: kept", not r.get('sanity_failed'), f"got: {r}")
 check("torrent-named folder keeps high confidence", r.get('confidence') == 'high', f"got: {r.get('confidence')}")
 
+print("\n--- Review of #326: one distinctive word still vetoes, junk words don't ---")
+for hint in ("Unknown - Dune", "Unknown - The Book Thief"):
+    r = run('Brandon Sanderson', 'Mistborn', hint, f'/library/{hint}')
+    check(f"wrong ID vs '{hint}': vetoed", r.get('sanity_failed') is True, f"got: {r}")
+r = run('Andy Weir', 'Project Hail Mary', 'Downloads', '/library/Downloads')
+check("junk-only folder 'Downloads' can't veto a match", not r.get('sanity_failed'), f"got: {r}")
+for hint, author, title in [
+        ('artemis_weir_audiobook', 'Andy Weir', 'Artemis'),
+        ('Anne Rice [Mayfair witches 02] Lasher', 'Anne Rice', 'Lasher'),
+        ('Alien Covenant Origins (2017) - Foster', 'Alan Dean Foster', 'Alien: Covenant Origins'),
+        ('last wish unabridged', 'Andrzej Sapkowski', 'The Last Wish')]:
+    r = run(author, title, hint, f'/library/{hint}')
+    check(f"e2e folder '{hint}': correct ID kept at high", not r.get('sanity_failed') and r.get('confidence') == 'high',
+          f"got: {r}")
+
 print(f"\nRESULTS: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
