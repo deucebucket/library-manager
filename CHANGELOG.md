@@ -2,7 +2,7 @@
 
 All notable changes to Library Manager will be documented in this file.
 
-## [0.9.0-beta.192] - Unreleased
+## [0.9.0-beta.192] - 2026-12-15
 
 ### Fixed
 - **#350: Audio identification samples the book's opening, not a random chapter** - Layer 1
@@ -18,7 +18,7 @@ All notable changes to Library Manager will be documented in this file.
   `[audiobookbay] …` or `… [Ungekürzt]` found no audio. File validation, audio-credits analysis
   and content analysis silently skipped them. The folder is now listed directly.
 
-## [0.9.0-beta.189] - Unreleased
+## [0.9.0-beta.189] - 2026-12-15
 
 ### Fixed
 - **#327: An Undo cut short by a crash is finished or reversed at startup** - History Undo now
@@ -29,7 +29,7 @@ All notable changes to Library Manager will be documented in this file.
   changed content) is flagged for manual recovery and nothing is deleted. A second Undo on a fix
   that is already being undone is refused.
 
-## [0.9.0-beta.188] - Unreleased
+## [0.9.0-beta.188] - 2026-12-15
 
 ### Changed
 - **#347: Skaldleita's spoken-language result, with an explicit trust rule** - Skaldleita now
@@ -38,7 +38,7 @@ All notable changes to Library Manager will be documented in this file.
   detection when enabled, otherwise preferred over a title-text guess. Before, any language that
   came back with an identification skipped LM's own check outright.
 
-## [0.9.0-beta.185] - Unreleased
+## [0.9.0-beta.185] - 2026-12-15
 
 ### Fixed
 - **#344: Non-English audiobook intros are transcribed in their own language** - The local
@@ -47,7 +47,7 @@ All notable changes to Library Manager will be documented in this file.
   book was misidentified or not identified. Whisper now detects the spoken language (a known
   language can still be passed as a hint) and logs what it heard.
 
-## [0.9.0-beta.184] - Unreleased
+## [0.9.0-beta.184] - 2026-12-15
 
 ### Fixed
 - **#339: Library's All view could act on the wrong book** - In the default *All* view a row's
@@ -58,7 +58,7 @@ All notable changes to Library Manager will be documented in this file.
   example an old applied fix and a new pending one) now appears once, showing its pending fix or
   else its newest entry, instead of once per entry.
 
-## [0.9.0-beta.182] - Unreleased
+## [0.9.0-beta.182] - 2026-12-15
 
 ### Fixed
 - **#336: Your preferred language needs evidence too** - A title's language guess was accepted
@@ -72,13 +72,13 @@ All notable changes to Library Manager will be documented in this file.
   (*Die Verwandlung*, *Tintenherz*): such a title is kept when the suggestion looks like a
   translation (no words in common), while a correction that shares words goes through.
 
-## [0.9.0-beta.181] - Unreleased
+## [0.9.0-beta.181] - 2026-12-15
 
 ### Changed
 - The navigation menu toggle has an accessible name (finishes #323's icon-button labels).
 - `docs/Home.md` summarises beta.172–181 instead of reporting beta.172.
 
-## [0.9.0-beta.180] - Unreleased
+## [0.9.0-beta.180] - 2026-12-15
 
 ### Fixed
 - **#333: Voice model is cached in the data folder** - The ~27 MB WeSpeaker model moved from
@@ -88,7 +88,7 @@ All notable changes to Library Manager will be documented in this file.
   Downloads go to a `.part` file and are renamed only when complete, so an interrupted
   download can't leave a truncated model behind.
 
-## [0.9.0-beta.179] - Unreleased
+## [0.9.0-beta.179] - 2026-12-15
 
 ### Fixed
 - **#323: Edit buttons broke on titles with an apostrophe** - History, Queue and Library built
@@ -106,7 +106,7 @@ All notable changes to Library Manager will be documented in this file.
   and position cells are now HTML-escaped. They come from file tags and Skaldleita and were
   previously inserted as raw HTML.
 
-## [0.9.0-beta.178] - Unreleased
+## [0.9.0-beta.178] - 2026-12-15
 
 ### Fixed
 - **#322: Author/Title folders no longer pass the scan on shape alone** - `The Witcher/last
@@ -117,7 +117,7 @@ All notable changes to Library Manager will be documented in this file.
   exempt). Flagged books are queued for identification. Nothing is renamed without the usual
   review.
 
-## [0.9.0-beta.177] - Unreleased
+## [0.9.0-beta.177] - 2026-12-15
 
 ### Fixed
 - **#319: Transcript bleed is trimmed from Skaldleita narrator/title values** - Values parsed
@@ -131,7 +131,7 @@ All notable changes to Library Manager will be documented in this file.
   Cast`) are left alone, and every trim is logged. This backs up the
   server-side fix in skaldleita#190.
 
-## [0.9.0-beta.176] - Unreleased
+## [0.9.0-beta.176] - 2026-12-15
 
 ### Fixed
 - **#321: History Undo is a verified, receipted transfer** - Undo inventories what it moves
@@ -146,7 +146,7 @@ All notable changes to Library Manager will be documented in this file.
   is left in place. Known gap: a hard process kill between the move and the database
   commit is not yet reconciled at startup (#327).
 
-## [0.9.0-beta.175] - Unreleased
+## [0.9.0-beta.175] - 2026-12-15
 
 ### Fixed
 - **#317: Junk folder names no longer veto correct audio identifications** - The audio-ID
@@ -159,7 +159,7 @@ All notable changes to Library Manager will be documented in this file.
   match (`Unknown - Dune` vs *Mistborn*), and download/torrent junk words (`Downloads`,
   `complete`, `audiobookbay`, ...) are never evidence.
 
-## [0.9.0-beta.174] - Unreleased
+## [0.9.0-beta.174] - 2026-12-15
 
 ### Fixed
 - **#320: Rejecting a fix no longer keeps the rejected identity** - Reject and Reject All
@@ -173,7 +173,7 @@ All notable changes to Library Manager will be documented in this file.
   name. The rejected identification's confidence and verification layers are cleared too,
   so the book isn't treated as already verified.
 
-## [0.9.0-beta.173] - Unreleased
+## [0.9.0-beta.173] - 2026-12-15
 
 ### Fixed
 - **#318: False book languages from edition metadata and short titles** - Skaldleita's
@@ -185,7 +185,7 @@ All notable changes to Library Manager will be documented in this file.
   are no longer tagged Dutch/Latvian/French, kept as "foreign originals", or filtered out
   for non-English users. The four duplicated title detectors now share one implementation.
 
-## [0.9.0-beta.172] - Unreleased
+## [0.9.0-beta.172] - 2026-12-15
 
 ### Security
 - **#314: Private video receipts before first write** — The loopback video organizer
@@ -195,7 +195,7 @@ All notable changes to Library Manager will be documented in this file.
   and partial-unique-index definitions, and rejects substituted files, hard links,
   non-regular paths, added triggers/views, or permissive lookalike schemas.
 
-## [0.9.0-beta.171] - Unreleased
+## [0.9.0-beta.171] - 2026-12-15
 
 ### Added
 - Preserve explicit Skaldleita book IDs separately from ASIN/ISBN profile IDs,

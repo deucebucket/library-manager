@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.192--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.192-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,12 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **Release beta.192 (2026-12-15)** - **First `main` / `:latest` release since beta.157**
+> - **If you run `:latest`, update.** Since August, Skaldleita only accepts Library Manager
+>   beta.168 and newer, because those builds identify their version. beta.157 can't, so its
+>   audio identification has been refused with a 403. This release restores it.
+> - Everything listed below, beta.158 to beta.192, is in this release.
 
 > **beta.192** - **Audio ID hears the start of the book**
 > - Multi-file books were identified from a random chapter instead of the opening, where the
@@ -165,7 +171,7 @@ Your Library (After):
 
 ## Features
 
-### Metadata Corrections (beta.171 branch, unreleased)
+### Metadata Corrections (opt-in, since beta.171)
 
 Opt into Skaldleita correction checks under **Settings → Integrations**, then review
 proposed changes on **Corrections**. Receiving and safe automatic application are
@@ -173,7 +179,7 @@ separate settings, both off by default. Changes update stored metadata, not medi
 paths or audio tags. Canonical Skaldleita IDs are scoped to the configured backend;
 legacy, hash-only, and opaque-ID-only matches are not guessed. A compatible deployed
 feed and coordinated production acceptance are still required. See
-[correction settings and review](docs/Configuration.md#metadata-corrections-unreleased).
+[correction settings and review](docs/Configuration.md#metadata-corrections-opt-in).
 
 ### Smart Path Analysis
 - Works backwards from audio files to understand folder structure
