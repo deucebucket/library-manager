@@ -20,6 +20,7 @@ from library_manager.utils.validation import (
     looks_like_asin,
 )
 from library_manager.worker import set_current_provider
+from library_manager.utils.title_language import detect_title_language as _detect_title_language
 
 logger = logging.getLogger(__name__)
 
@@ -138,18 +139,6 @@ def _extract_detected_language(candidate):
 
 
 # Language detection for multi-language naming
-def _detect_title_language(text):
-    """Detect language from title text."""
-    if not text or len(text) < 3:
-        return None
-    try:
-        from langdetect import detect, DetectorFactory
-        DetectorFactory.seed = 0
-        return detect(text)
-    except Exception:
-        return None
-
-
 def process_queue(
     config: Dict,
     get_db: Callable,
@@ -610,7 +599,7 @@ def process_queue(
                 logger.warning(f"Book path {old_path} not under any configured library, guessing lib_path={lib_path}")
 
             # Detect language for multi-language naming
-            lang_code = _detect_title_language(new_title)
+            lang_code = _detect_title_language(new_title, config.get('preferred_language', 'en'))
             new_path = build_new_path(lib_path, new_author, new_title,
                                       series=new_series, series_num=new_series_num,
                                       narrator=new_narrator, year=new_year,
@@ -830,7 +819,7 @@ def process_queue(
 
                 # Recalculate new_path with potentially updated author/title/narrator
                 # Detect language for multi-language naming
-                lang_code = _detect_title_language(new_title)
+                lang_code = _detect_title_language(new_title, config.get('preferred_language', 'en'))
                 new_path = build_new_path(lib_path, new_author, new_title,
                                           series=new_series, series_num=new_series_num,
                                           narrator=new_narrator, year=new_year,

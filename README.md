@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.171--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.173--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,12 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.173** - **No more false book languages**
+> - A Skaldleita match's edition language no longer sets a book's language, so an English
+>   audiobook that matched a Spanish edition is no longer counted as Spanish.
+> - Short titles need evidence before they count as another language: "Alien: Covenant
+>   Origins" is no longer Dutch, and won't trigger the multi-language sort prompt.
 
 > **beta.169** - **Jellyfin 10.11 exact video verification**
 > - Replaces Jellyfin's removed provider-ID query with a bounded scan of only the
