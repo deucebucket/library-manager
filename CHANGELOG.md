@@ -2,6 +2,12 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.181] - Unreleased
+
+### Changed
+- The navigation menu toggle has an accessible name (finishes #323's icon-button labels).
+- `docs/Home.md` summarises beta.172–181 instead of reporting beta.172.
+
 ## [0.9.0-beta.180] - Unreleased
 
 ### Fixed
