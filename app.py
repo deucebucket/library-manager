@@ -8287,9 +8287,9 @@ def api_test_transcription():
     if provider not in TRANSCRIPTION_PROVIDERS:
         return jsonify({'ok': False, 'detail': 'Unknown provider'}), 400
     config = load_config()
-    for field in ('whisper_server_url', 'whisper_server_model', 'transcription_gemini_model'):
-        if field in data:
-            config[field] = str(data.get(field) or '').strip()[:500]
+    for form_field in ('whisper_server_url', 'whisper_server_model', 'transcription_gemini_model'):
+        if form_field in data:
+            config[form_field] = str(data.get(form_field) or '').strip()[:500]
     if config.get('whisper_server_url') and not config['whisper_server_url'].lower().startswith(('http://', 'https://')):
         return jsonify({'ok': False, 'detail': 'The server URL must start with http:// or https://'})
     if str(data.get('whisper_server_api_key') or '').strip():
