@@ -29,6 +29,7 @@ from video_organization_service import (  # noqa: E402
     make_handler,
     plan_from_payload,
     prepare_receipt_database,
+    secure_receipt_connection,
     verification_from_payload,
 )
 
@@ -345,8 +346,36 @@ def test_http_surface():
     print("[PASS] loopback HTTP surface exposes health plus exact signed apply/verify POSTs")
 
 
+def test_missing_ledger_is_not_recreated_and_errors_propagate():
+    with tempfile.TemporaryDirectory(prefix="lm-video-service-") as root:
+        cfg = config(root)
+        service = VideoOrganizationService(
+            cfg, catalogue=Catalogue(), visibility=Visibility(), idle_probe=idle)
+        cfg.database.unlink()
+        absent = verification_payload("vm_" + "0" * 32)
+        status, result = asyncio.run(service.verify(
+            absent, capability_signature(absent, SECRET)))
+        assert status == 409 and result["error_code"] == "move_receipt_absent", (status, result)
+        assert not cfg.database.exists(), "verify must not create the receipt ledger"
+
+        signature = capability_signature(PAYLOAD, SECRET)
+        status, result = asyncio.run(service.apply(PAYLOAD, signature))
+        assert status == 503 and not cfg.database.exists(), "apply must not create the ledger either"
+
+        prepare_receipt_database(cfg.database)
+        try:
+            with secure_receipt_connection(cfg.database):
+                raise OSError("move failed")
+        except ReceiptDatabaseUnsafe:
+            raise AssertionError("caller errors must not be relabelled as an unsafe database")
+        except OSError as exc:
+            assert str(exc) == "move failed"
+    print("[PASS] a deleted ledger is reported absent, never recreated; caller errors propagate")
+
+
 if __name__ == "__main__":
     test_receipt_database_is_private_before_requests()
     test_plan_and_capability_boundary()
     test_http_surface()
+    test_missing_ledger_is_not_recreated_and_errors_propagate()
     print("All video organization service tests passed.")

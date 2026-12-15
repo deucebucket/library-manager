@@ -52,6 +52,10 @@ class ReceiptDatabaseUnsafe(RuntimeError):
     """The configured receipt ledger cannot be opened as one private file."""
 
 
+class ReceiptDatabaseMissing(ReceiptDatabaseUnsafe):
+    """The receipt ledger is absent; only startup preparation may create it."""
+
+
 def _open_private_parent(path: Path) -> int:
     """Open an absolute, symlink-free parent owned privately by this service."""
     if not path.is_absolute() or path.name in {"", ".", ".."}:
@@ -141,39 +145,45 @@ def secure_receipt_connection(
     database_descriptor = -1
     connection: Optional[sqlite3.Connection] = None
     try:
-        file_flags = (os.O_RDWR | os.O_CREAT
-                      | getattr(os, "O_CLOEXEC", 0)
-                      | getattr(os, "O_NONBLOCK", 0)
-                      | getattr(os, "O_NOFOLLOW", 0))
-        database_descriptor = os.open(
-            path.name, file_flags, 0o600, dir_fd=parent_descriptor)
-        expected = os.fstat(database_descriptor)
-        if not stat.S_ISREG(expected.st_mode) or expected.st_nlink != 1:
-            raise ReceiptDatabaseUnsafe("receipt_database_unsafe")
-        os.fchmod(database_descriptor, 0o600)
+        # Only the setup is converted to ReceiptDatabaseUnsafe; errors raised by
+        # the caller's own work inside the with-block propagate unchanged.
+        try:
+            file_flags = (os.O_RDWR | (os.O_CREAT if initialize else 0)
+                          | getattr(os, "O_CLOEXEC", 0)
+                          | getattr(os, "O_NONBLOCK", 0)
+                          | getattr(os, "O_NOFOLLOW", 0))
+            database_descriptor = os.open(
+                path.name, file_flags, 0o600, dir_fd=parent_descriptor)
+            expected = os.fstat(database_descriptor)
+            if not stat.S_ISREG(expected.st_mode) or expected.st_nlink != 1:
+                raise ReceiptDatabaseUnsafe("receipt_database_unsafe")
+            os.fchmod(database_descriptor, 0o600)
 
-        stable_path = f"/proc/self/fd/{parent_descriptor}/{quote(path.name, safe='')}"
-        connection = sqlite3.connect(
-            f"file:{stable_path}?mode=rw", uri=True, timeout=60)
-        observed = os.stat(
-            path.name, dir_fd=parent_descriptor, follow_symlinks=False)
-        after_open = os.fstat(database_descriptor)
-        def identity(value: os.stat_result) -> tuple[int, int, int, int]:
-            return (value.st_dev, value.st_ino, value.st_nlink,
-                    stat.S_IFMT(value.st_mode))
-        if (identity(observed) != identity(expected)
-                or identity(after_open) != identity(expected)
-                or stat.S_IMODE(observed.st_mode) != 0o600):
-            raise ReceiptDatabaseUnsafe("receipt_database_unsafe")
-        _initialize_or_validate_schema(
-            connection, allow_legacy_initialization=initialize)
-        if readonly:
-            connection.execute("PRAGMA query_only=ON")
+            stable_path = f"/proc/self/fd/{parent_descriptor}/{quote(path.name, safe='')}"
+            connection = sqlite3.connect(
+                f"file:{stable_path}?mode=rw", uri=True, timeout=60)
+            observed = os.stat(
+                path.name, dir_fd=parent_descriptor, follow_symlinks=False)
+            after_open = os.fstat(database_descriptor)
+            def identity(value: os.stat_result) -> tuple[int, int, int, int]:
+                return (value.st_dev, value.st_ino, value.st_nlink,
+                        stat.S_IFMT(value.st_mode))
+            if (identity(observed) != identity(expected)
+                    or identity(after_open) != identity(expected)
+                    or stat.S_IMODE(observed.st_mode) != 0o600):
+                raise ReceiptDatabaseUnsafe("receipt_database_unsafe")
+            _initialize_or_validate_schema(
+                connection, allow_legacy_initialization=initialize)
+            if readonly:
+                connection.execute("PRAGMA query_only=ON")
+        except ReceiptDatabaseUnsafe:
+            raise
+        except FileNotFoundError:
+            # Verify/apply never create the ledger; startup preparation does.
+            raise ReceiptDatabaseMissing("receipt_database_missing") from None
+        except (OSError, sqlite3.Error):
+            raise ReceiptDatabaseUnsafe("receipt_database_unsafe") from None
         yield connection
-    except ReceiptDatabaseUnsafe:
-        raise
-    except (OSError, sqlite3.Error):
-        raise ReceiptDatabaseUnsafe("receipt_database_unsafe") from None
     finally:
         if connection is not None:
             connection.close()
@@ -365,6 +375,9 @@ class VideoOrganizationService:
         except OrganizationRefused as exc:
             return 409, {"schema": VERIFY_RESPONSE_SCHEMA, "status": "unverified",
                          "error_code": str(exc)}
+        except ReceiptDatabaseMissing:
+            return 409, {"schema": VERIFY_RESPONSE_SCHEMA, "status": "unverified",
+                         "error_code": "move_receipt_absent"}
         except Exception:
             return 503, {"schema": VERIFY_RESPONSE_SCHEMA, "status": "unavailable",
                          "error_code": "operation_unavailable"}
