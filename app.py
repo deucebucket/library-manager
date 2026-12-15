@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.171"
+APP_VERSION = "0.9.0-beta.178"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -4710,6 +4710,11 @@ def analyze_author(author):
 
     author_words = author.lower().split()
 
+    # Issue #322: a person's name never starts with an article. "The Witcher" or
+    # "A Song" as the author folder is a series or title one level too high.
+    if len(author_words) >= 2 and author_words[0] in ('the', 'a', 'an'):
+        issues.append("author_starts_with_article")
+
     # Check if it structurally looks like a name
     name_patterns = [
         r'^[A-Z][a-z]+\s+[A-Z][a-z]+$',           # First Last (exact)
@@ -4844,6 +4849,15 @@ def analyze_title(title, author):
     # Brackets with numbers (catalog IDs)
     if re.search(r'\[\d{4,}\]', title):
         issues.append("catalog_id_in_title")
+
+    # Issue #322: edition words are metadata, not part of the title
+    if re.search(r'\b(un)?abridged\b', title, re.IGNORECASE):
+        issues.append("edition_words_in_title")
+
+    # Issue #322: an all-lowercase title is a hand-typed folder name, not a
+    # verified title. Scripts without case (CJK, Arabic, ...) never trip this.
+    if any(ch.islower() for ch in title) and not any(ch.isupper() for ch in title):
+        issues.append("title_all_lowercase")
 
     # Title looks like author name (just 2 capitalized words)
     title_words = title.split()
