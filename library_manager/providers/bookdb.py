@@ -2,7 +2,7 @@
 
 This module provides access to Skaldleita (formerly BookDB), our metadata service with:
 - Fuzzy matching via Qdrant vectors (great for messy filenames)
-- 50M+ book database
+- Large, live book metadata index
 - GPU-powered Whisper audio identification
 - Series info including book position
 - Local/P2P cache support
@@ -34,6 +34,11 @@ from library_manager.utils.voice_embedding import (
     is_voice_embedding_available,
     extract_voice_embedding_from_clip,
 )
+from library_manager.utils.audio import build_limited_ffmpeg_command
+from library_manager.utils.validation import strip_credit_bleed
+from library_manager.utils.skaldleita_identity import (
+    provider_skaldleita_identity, skaldleita_identity, canonical_skaldleita_source_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +48,17 @@ logger = logging.getLogger(__name__)
 # without a 30-second retry loop. Thread-local keeps the signal scoped to the
 # thread that issued the matching request.
 _abort_state = threading.local()
+_terminal_denial_lock = threading.Lock()
+_terminal_denial = None
+
+_TERMINAL_CODES = {
+    'authentication_required',
+    'client_blocked',
+    'invalid_client',
+    'upgrade_required',
+}
+_MAX_DENIAL_BODY = 16 * 1024
+_MAX_DENIAL_TEXT = 500
 
 
 def get_and_clear_server_abort():
@@ -52,6 +68,85 @@ def get_and_clear_server_abort():
     if notice is not None:
         _abort_state.notice = None
     return notice
+
+
+def get_terminal_server_denial():
+    """Return the process-wide terminal Skaldleita denial, if one was received.
+
+    A terminal 401/403 must stop every provider path from trying another
+    Skaldleita credential or endpoint.  The state intentionally lasts until the
+    process restarts or a user explicitly replaces the configured key.
+    """
+    with _terminal_denial_lock:
+        return dict(_terminal_denial) if _terminal_denial else None
+
+
+def clear_terminal_server_denial():
+    """Clear terminal denial state after an explicit credential change."""
+    global _terminal_denial
+    with _terminal_denial_lock:
+        _terminal_denial = None
+
+
+def _bounded_denial_text(value, default=''):
+    """Return bounded single-line text safe for logs and user-facing notices."""
+    if not isinstance(value, str):
+        return default
+    value = re.sub(r'[\x00-\x1f\x7f]+', ' ', value)
+    value = re.sub(r'<[^>]+>', '', value).strip()
+    return value[:_MAX_DENIAL_TEXT] or default
+
+
+def _denial_detail(response):
+    """Parse only the bounded public fields from an auth-denial response."""
+    status = getattr(response, 'status_code', 0)
+    default_code = 'authentication_required' if status == 401 else 'invalid_client'
+    default_message = ('Skaldleita authentication was rejected.' if status == 401
+                       else 'Skaldleita denied this Library Manager client.')
+    payload = {}
+    content = getattr(response, 'content', b'') or b''
+    if len(content) <= _MAX_DENIAL_BODY:
+        try:
+            parsed = response.json()
+            if isinstance(parsed, dict):
+                payload = parsed
+        except (TypeError, ValueError):
+            pass
+    detail = payload.get('detail', payload)
+    if not isinstance(detail, dict):
+        detail = {'message': detail}
+    code = _bounded_denial_text(detail.get('code'), default_code)
+    if code not in _TERMINAL_CODES:
+        code = default_code
+    return {
+        'severity': 'error',
+        'code': code,
+        'message': _bounded_denial_text(detail.get('message'), default_message),
+        'action': 'abort_task',
+        'upgrade_url': _bounded_denial_text(detail.get('upgrade_url')),
+        'status_code': status,
+    }
+
+
+def handle_terminal_auth_response(response, context='Skaldleita'):
+    """Persist a terminal 401/403 and prevent credential downgrade/retry.
+
+    Public-key fallback is selected before a request only when no personal key
+    exists.  It is never attempted in response to a rejected personal key.
+    """
+    global _terminal_denial
+    if getattr(response, 'status_code', 0) not in (401, 403):
+        return None
+    notice = _denial_detail(response)
+    with _terminal_denial_lock:
+        _terminal_denial = dict(notice)
+    _abort_state.notice = dict(notice)
+    logger.error('[%s] terminal denial [%s] (HTTP %s): %s',
+                 context, notice['code'], notice['status_code'], notice['message'])
+    if notice.get('upgrade_url'):
+        logger.error('[%s] upgrade: %s', context, notice['upgrade_url'])
+    return notice
+
 
 def _sanitize_api_response(data, context='bookdb'):
     """Sanitize string fields from API responses to prevent path traversal, XSS, and oversized data."""
@@ -72,6 +167,10 @@ def _sanitize_api_response(data, context='bookdb'):
             # Truncate oversized fields
             if len(value) > MAX_FIELD_LENGTH:
                 value = value[:MAX_FIELD_LENGTH]
+            # Issue #319: names/titles parsed from a spoken intro can carry the
+            # next sentence ("Perfect Shadow. Created"); they become folder names.
+            if context == 'SKALDLEITA' and key in ('title', 'narrator'):
+                value = strip_credit_bleed(value, key)
             # Log if sanitization changed the value
             if value != original:
                 logger.warning(f"[{context}] Sanitized '{key}': {original[:100]!r} → {value[:100]!r}")
@@ -99,19 +198,27 @@ BOOKDB_PUBLIC_KEY = "lm-public-2024_85TbJ2lbrXGm38tBgliPAcAexLA_AeWxyqvHPbwRIrA"
 
 # User-Agent for tracking requests (helps identify Library Manager traffic)
 def get_lm_version():
-    """Get Library Manager version from app.py"""
+    """Get the version from the loaded Library Manager application module.
+
+    Docker and Unraid launch ``python app.py``, which registers the application
+    as ``__main__`` rather than ``app``. Check both names so production requests
+    are never signed as ``LibraryManager/unknown`` merely because of the entry
+    point used to start the same application.
+    """
     try:
         import sys
-        # Try to get version from app module if loaded
-        if 'app' in sys.modules:
-            return getattr(sys.modules['app'], 'APP_VERSION', 'unknown')
-    except:
+        for module_name in ('app', '__main__'):
+            module = sys.modules.get(module_name)
+            version = getattr(module, 'APP_VERSION', None) if module else None
+            if isinstance(version, str) and version.strip():
+                return version.strip()
+    except (AttributeError, TypeError):
         pass
     return 'unknown'
 
 
 def get_user_agent():
-    """Get User-Agent string with version from app.py"""
+    """Get the Library Manager User-Agent for Skaldleita requests."""
     return f"LibraryManager/{get_lm_version()}"
 
 
@@ -145,6 +252,26 @@ def get_signed_headers():
     }
 
 
+def get_bookdb_api_key(api_key=None):
+    """Choose one credential before a request; never downgrade after denial."""
+    return api_key.strip() if isinstance(api_key, str) and api_key.strip() else BOOKDB_PUBLIC_KEY
+
+
+def get_bookdb_headers(api_key=None, content_type=None):
+    """Build the common signed and authenticated Skaldleita headers."""
+    headers = get_signed_headers()
+    headers['X-API-Key'] = get_bookdb_api_key(api_key)
+    if content_type:
+        headers['Content-Type'] = content_type
+    return headers
+
+
+def get_bookdb_url(bookdb_url=None):
+    """Resolve the configured Skaldleita URL without changing its authority."""
+    value = bookdb_url or os.environ.get('BOOKDB_URL') or BOOKDB_API_URL
+    return str(value).rstrip('/')
+
+
 def search_bookdb(title, author=None, api_key=None, retry_count=0, bookdb_url=None, config=None,
                   data_dir=None, cache_getter=None):
     """
@@ -167,8 +294,10 @@ def search_bookdb(title, author=None, api_key=None, retry_count=0, bookdb_url=No
     Returns:
         dict with title, author, year, series, series_num, etc. or None
     """
-    if not api_key:
+    if get_terminal_server_denial():
+        logger.debug("Skaldleita: terminal denial active, skipping search")
         return None
+    api_key = get_bookdb_api_key(api_key)
 
     # Check cache first (local + P2P if enabled)
     if cache_getter and config and data_dir:
@@ -180,6 +309,11 @@ def search_bookdb(title, author=None, api_key=None, retry_count=0, bookdb_url=No
             if cache:
                 cached = cache.get(title, author)
                 if cached:
+                    cached = dict(cached)
+                    identity = skaldleita_identity(cached)
+                    if identity.get('skaldleita_source_url') != canonical_skaldleita_source_url(get_bookdb_url(bookdb_url)):
+                        cached.pop('skaldleita_book_id', None)
+                        cached.pop('skaldleita_source_url', None)
                     logger.info(f"[CACHE] Hit for: {author} - {title} (source: {cached.get('_cache_source', 'local')})")
                     return cached
         except Exception as e:
@@ -195,19 +329,16 @@ def search_bookdb(title, author=None, api_key=None, retry_count=0, bookdb_url=No
     rate_limit_wait('bookdb')  # 12.0s delay = max 300/hr (API key tier), never skips
 
     # Use configured URL or fall back to default cloud URL
-    base_url = bookdb_url or BOOKDB_API_URL
+    base_url = get_bookdb_url(bookdb_url)
 
     try:
         # Build the filename to match - include author if we have it
         filename = f"{author} - {title}" if author else title
 
-        headers = get_signed_headers()
-        headers["X-API-Key"] = api_key
-
         resp = requests.post(
             f"{base_url}/match",
             json={"filename": filename},
-            headers=headers,
+            headers=get_bookdb_headers(api_key),
             timeout=10
         )
 
@@ -231,6 +362,9 @@ def search_bookdb(title, author=None, api_key=None, retry_count=0, bookdb_url=No
                 time.sleep(rl['wait_seconds'])
                 return search_bookdb(title, author, api_key, retry_count + 1, bookdb_url,
                                      config, data_dir, cache_getter)
+            return None
+
+        if handle_terminal_auth_response(resp, 'SKALDLEITA MATCH'):
             return None
 
         if resp.status_code != 200:
@@ -315,6 +449,7 @@ def search_bookdb(title, author=None, api_key=None, retry_count=0, bookdb_url=No
             'source': 'bookdb',
             'confidence': data.get('confidence', 0)
         }
+        result.update(provider_skaldleita_identity(data, base_url))
 
         # Defense-in-depth: also checked in BookProfile.finalize(), but catching
         # here prevents bad data propagation through cache and downstream layers
@@ -352,6 +487,87 @@ def search_bookdb(title, author=None, api_key=None, retry_count=0, bookdb_url=No
         return None
 
 
+def _map_identify_audio_result(data, url):
+    """Map a completed Skaldleita identify_audio payload to an LM result.
+
+    Returns the identification dict, a transcript-only dict for AI fallback,
+    or None.
+    """
+    transcript = data.get('transcript') or ''
+    matched_books = data.get('matched_books') or []
+    logger.info(f"[SKALDLEITA] Result received - transcript: {len(transcript)} chars, matches: {len(matched_books)}")
+
+    if data.get('error'):
+        logger.warning(f"[SKALDLEITA] API error: {data['error']}")
+        return None
+
+    # Use the top match for author/title/series. ASIN is extracted
+    # independently from the matched_books list because Skaldleita may
+    # return several editions (common with OpenLibrary/audible data).
+    best_match = matched_books[0] if matched_books else None
+
+    # Phase 2: Capture source and requeue_suggested from SL response
+    sl_source = data.get('source', 'audio')  # 'database', 'audio', or 'live_scrape'
+    requeue_suggested = data.get('requeue_suggested', False)
+
+    # Map sl_source to differentiated source names for trust weighting
+    # database = verified DB match (highest), audio = Whisper only, live_scrape = web scraping
+    source_map = {
+        'database': 'bookdb_audio',
+        'audio': 'bookdb_transcript',
+        'live_scrape': 'bookdb_scrape',
+    }
+    mapped_source = source_map.get(sl_source, 'bookdb_audio')
+
+    # Issue #273/#274: Preserve ASIN from Skaldleita response.
+    asin = (data.get('asin')
+            or _first_book_field(matched_books, 'asin', 'audible_asin')
+            or (best_match.get('asin') if best_match else None)
+            or (best_match.get('audible_asin') if best_match else None))
+    book_id = data.get('book_id') or (best_match.get('id') if best_match else None)
+    # Issue #318: Skaldleita's 'language' is the catalog language of one matched
+    # edition (Lasher matched a Spanish edition first), not what the audio is
+    # spoken in. Only 'detected_language' describes the audio; keep the edition
+    # value for reference but never let it drive naming or language prompts.
+    detected_language = data.get('detected_language') or None
+    edition_language = (data.get('language')
+                        or _first_book_field(matched_books, 'language'))
+
+    result = {
+        'author': data.get('author') or (best_match.get('author_name') if best_match else None),
+        'title': data.get('title') or (best_match.get('title') if best_match else None),
+        'narrator': data.get('narrator'),
+        'series': best_match.get('series_name') if best_match else None,
+        'series_num': best_match.get('series_position') if best_match else None,
+        'book_id': book_id,
+        'asin': asin,
+        'language': detected_language,
+        'detected_language': detected_language,
+        # Issue #347: null for most jobs (Groq reports no probability) = unscored.
+        'language_confidence': data.get('language_confidence'),
+        'edition_language': edition_language,
+        'source': mapped_source,
+        'sl_source': sl_source,  # Where SL got the data: 'database', 'audio', or 'live_scrape'
+        'requeue_suggested': requeue_suggested,  # True if LM should retry later
+        'confidence': 'high' if best_match or sl_source == 'database' else 'medium',
+        'transcript': transcript[:500],
+    }
+    result = _sanitize_api_response(result, context='SKALDLEITA')
+    result.update(provider_skaldleita_identity(data, url))
+
+    if result['author'] and result['title']:
+        logger.info(f"[SKALDLEITA] Identified: {result['author']} - {result['title']}" +
+                    (f" ({result['series']} #{result['series_num']})" if result.get('series') else ""))
+        return result
+
+    if transcript:
+        logger.info(f"[SKALDLEITA] No match but got transcript ({len(transcript)} chars) - returning for AI fallback")
+        return {'transcript': transcript, 'source': mapped_source}
+
+    logger.warning("[SKALDLEITA] No identification and no transcript returned")
+    return None
+
+
 def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, api_key=None):
     """
     Use Skaldleita's GPU-powered Whisper API to identify a book from audio.
@@ -364,7 +580,7 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
     This is PREFERRED over local transcription + Gemini because:
     1. Skaldleita has a GTX 1080 running Whisper (faster)
     2. No Gemini rate limits
-    3. Skaldleita cross-references against its 50M+ book database
+    3. Skaldleita cross-references against its live metadata index
     4. Fair multi-user access via round-robin queue
 
     Args:
@@ -376,8 +592,11 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
     Returns:
         dict with author, title, narrator, series, etc. or None
     """
-    url = bookdb_url or os.environ.get('BOOKDB_URL', BOOKDB_API_URL)
-    api_key = api_key or BOOKDB_PUBLIC_KEY
+    if get_terminal_server_denial():
+        logger.debug("[SKALDLEITA] Terminal denial active, skipping audio identification")
+        return None
+    url = get_bookdb_url(bookdb_url)
+    api_key = get_bookdb_api_key(api_key)
     logger.info(f"[SKALDLEITA] Starting identification for: {audio_file}")
     logger.debug(f"[SKALDLEITA] Using API URL: {url}")
 
@@ -394,16 +613,16 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
         try:
             # Use ffmpeg to extract the intro - use fast seek for large files
             logger.debug(f"[SKALDLEITA] Extracting {extract_seconds}s from {audio_path.name}")
-            cmd = [
-                'ffmpeg', '-y',
+            cmd = build_limited_ffmpeg_command([
+                '-y',
                 '-ss', '0',  # Fast input seek
                 '-i', str(audio_path),
                 '-t', str(extract_seconds),
-                '-vn',  # No video (faster)
+                '-map', '0:a:0', '-vn', '-sn', '-dn',
                 '-acodec', 'libmp3lame', '-q:a', '5',
                 '-loglevel', 'error',
                 tmp_path
-            ]
+            ])
             result = subprocess.run(cmd, capture_output=True, timeout=60)
 
             if result.returncode != 0:
@@ -439,13 +658,11 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
                     data['voice_embedding'] = json.dumps(voice_embedding)
                     logger.debug("[SKALDLEITA] Including voice embedding in request")
 
-                headers = get_signed_headers()
-                headers["X-API-Key"] = api_key
                 response = requests.post(
                     f"{url}/api/identify_audio",
                     files=files,
                     data=data,
-                    headers=headers,
+                    headers=get_bookdb_headers(api_key),
                     timeout=30  # Just submitting, should be fast
                 )
 
@@ -467,8 +684,11 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
                 logger.warning("[SKALDLEITA] Rate limited (429) on audio identify")
                 return None
 
+            if handle_terminal_auth_response(response, 'SKALDLEITA AUDIO SUBMIT'):
+                return None
+
             if response.status_code != 200:
-                logger.warning(f"[SKALDLEITA] API returned {response.status_code}: {response.text[:200]}")
+                logger.warning(f"[SKALDLEITA] API returned {response.status_code}")
                 return None
 
             submit_data = response.json()
@@ -509,9 +729,11 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
                     waited += poll_interval
 
                     try:
-                        poll_headers = get_signed_headers()
-                        poll_headers["X-API-Key"] = api_key
-                        poll_response = requests.get(poll_url, headers=poll_headers, timeout=10)
+                        poll_response = requests.get(
+                            poll_url, headers=get_bookdb_headers(api_key), timeout=10)
+                        if handle_terminal_auth_response(
+                                poll_response, 'SKALDLEITA AUDIO POLL'):
+                            return None
                         if poll_response.status_code != 200:
                             continue
 
@@ -580,72 +802,7 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
                     return None
 
             # Process result (same for both systems)
-            transcript = data.get('transcript') or ''
-            matched_books = data.get('matched_books') or []
-            logger.info(f"[SKALDLEITA] Result received - transcript: {len(transcript)} chars, matches: {len(matched_books)}")
-
-            if data.get('error'):
-                logger.warning(f"[SKALDLEITA] API error: {data['error']}")
-                return None
-
-            # Use the top match for author/title/series. ASIN and language are
-            # extracted independently from the matched_books list so we can pick
-            # an ASIN from one record and a language from another when Skaldleita
-            # returns multiple editions (common with OpenLibrary/audible data).
-            best_match = matched_books[0] if matched_books else None
-
-            # Phase 2: Capture source and requeue_suggested from SL response
-            sl_source = data.get('source', 'audio')  # 'database', 'audio', or 'live_scrape'
-            requeue_suggested = data.get('requeue_suggested', False)
-
-            # Map sl_source to differentiated source names for trust weighting
-            # database = verified DB match (highest), audio = Whisper only, live_scrape = web scraping
-            source_map = {
-                'database': 'bookdb_audio',
-                'audio': 'bookdb_transcript',
-                'live_scrape': 'bookdb_scrape',
-            }
-            mapped_source = source_map.get(sl_source, 'bookdb_audio')
-
-            # Issue #273/#274: Preserve ASIN and language from Skaldleita response.
-            # Skaldleita may spread these across several matched_books entries.
-            asin = (data.get('asin')
-                    or _first_book_field(matched_books, 'asin', 'audible_asin')
-                    or (best_match.get('asin') if best_match else None)
-                    or (best_match.get('audible_asin') if best_match else None))
-            book_id = data.get('book_id') or (best_match.get('id') if best_match else None)
-            language = (data.get('language')
-                        or _first_book_field(matched_books, 'language')
-                        or (best_match.get('language') if best_match else None))
-
-            result = {
-                'author': data.get('author') or (best_match.get('author_name') if best_match else None),
-                'title': data.get('title') or (best_match.get('title') if best_match else None),
-                'narrator': data.get('narrator'),
-                'series': best_match.get('series_name') if best_match else None,
-                'series_num': best_match.get('series_position') if best_match else None,
-                'book_id': book_id,
-                'asin': asin,
-                'language': language,
-                'source': mapped_source,
-                'sl_source': sl_source,  # Where SL got the data: 'database', 'audio', or 'live_scrape'
-                'requeue_suggested': requeue_suggested,  # True if LM should retry later
-                'confidence': 'high' if best_match or sl_source == 'database' else 'medium',
-                'transcript': transcript[:500],
-            }
-            result = _sanitize_api_response(result, context='SKALDLEITA')
-
-            if result['author'] and result['title']:
-                logger.info(f"[SKALDLEITA] Identified: {result['author']} - {result['title']}" +
-                           (f" ({result['series']} #{result['series_num']})" if result.get('series') else ""))
-                return result
-
-            if transcript:
-                logger.info(f"[SKALDLEITA] No match but got transcript ({len(transcript)} chars) - returning for AI fallback")
-                return {'transcript': transcript, 'source': mapped_source}
-
-            logger.warning("[SKALDLEITA] No identification and no transcript returned")
-            return None
+            return _map_identify_audio_result(data, url)
 
         finally:
             if os.path.exists(tmp_path):
@@ -661,7 +818,7 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
 
 def contribute_to_bookdb(title, author=None, narrator=None, series=None,
                          series_position=None, source='unknown', confidence='medium',
-                         bookdb_url=None):
+                         bookdb_url=None, api_key=None):
     """
     Contribute book metadata to the Skaldleita community database.
 
@@ -686,13 +843,17 @@ def contribute_to_bookdb(title, author=None, narrator=None, series=None,
         logger.debug("[SKALDLEITA CONTRIBUTE] Title too short, skipping")
         return None
 
+    if get_terminal_server_denial():
+        logger.debug("[SKALDLEITA CONTRIBUTE] Terminal denial active, skipping")
+        return None
+
     # Check circuit breaker - don't spam if rate limited
     cb = API_CIRCUIT_BREAKER.get('bookdb', {})
     if cb.get('circuit_open_until', 0) > time.time():
         logger.debug("[SKALDLEITA CONTRIBUTE] Circuit open, skipping")
         return None
 
-    url = bookdb_url or BOOKDB_API_URL
+    url = get_bookdb_url(bookdb_url)
 
     rate_limit_wait('bookdb')
 
@@ -710,12 +871,15 @@ def contribute_to_bookdb(title, author=None, narrator=None, series=None,
         response = requests.post(
             f"{url}/api/contribute",
             json=payload,
-            headers=get_signed_headers(),
+            headers=get_bookdb_headers(api_key),
             timeout=10
         )
 
         if response.status_code == 429:
             logger.debug("[SKALDLEITA CONTRIBUTE] Rate limited, skipping")
+            return None
+
+        if handle_terminal_auth_response(response, 'SKALDLEITA CONTRIBUTE'):
             return None
 
         if response.status_code != 200:
@@ -741,7 +905,7 @@ def contribute_to_bookdb(title, author=None, narrator=None, series=None,
         return None
 
 
-def lookup_community_consensus(title, author=None, bookdb_url=None):
+def lookup_community_consensus(title, author=None, bookdb_url=None, api_key=None):
     """
     Look up community consensus for a book.
 
@@ -759,12 +923,16 @@ def lookup_community_consensus(title, author=None, bookdb_url=None):
     if not title or len(title.strip()) < 2:
         return None
 
+    if get_terminal_server_denial():
+        logger.debug("[SKALDLEITA COMMUNITY] Terminal denial active, skipping")
+        return None
+
     # Check circuit breaker - skip if we've been rate limited too much
     if is_circuit_open('bookdb'):
         logger.debug("[SKALDLEITA COMMUNITY] Circuit open, skipping")
         return None
 
-    url = bookdb_url or BOOKDB_API_URL
+    url = get_bookdb_url(bookdb_url)
 
     rate_limit_wait('bookdb')
 
@@ -776,9 +944,12 @@ def lookup_community_consensus(title, author=None, bookdb_url=None):
         response = requests.get(
             f"{url}/api/community/lookup",
             params=params,
-            headers=get_signed_headers(),
+            headers=get_bookdb_headers(api_key),
             timeout=10
         )
+
+        if handle_terminal_auth_response(response, 'SKALDLEITA COMMUNITY'):
+            return None
 
         if response.status_code != 200:
             return None
@@ -802,6 +973,13 @@ __all__ = [
     'BOOKDB_PUBLIC_KEY',
     '_sanitize_api_response',
     'get_signed_headers',
+    'get_bookdb_api_key',
+    'get_bookdb_headers',
+    'get_bookdb_url',
+    'get_terminal_server_denial',
+    'clear_terminal_server_denial',
+    'handle_terminal_auth_response',
+    'get_and_clear_server_abort',
     'search_bookdb',
     'identify_audio_with_bookdb',
     'contribute_to_bookdb',

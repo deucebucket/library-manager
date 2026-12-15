@@ -2,6 +2,369 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.192] - 2026-12-15
+
+### Fixed
+- **#350: Audio identification samples the book's opening, not a random chapter** - Layer 1
+  picked the file to send for identification with an unsorted glob, which returns files in
+  directory order (effectively random). For a multi-file book (`Part 1…Part 67`, `track01…`,
+  `001…`) it usually sent a mid-book chapter, so the narrator's "*Title*, by *Author*" intro was
+  never heard. It now takes the natural-sorted first file ("Part 2" before "Part 10"), still
+  preferring a single `.m4b`, and matches extensions in any case (`.Mp3`). In a 40-book test
+  library built from real books with every tag and name stripped, 8 of the 11 multi-file books
+  had been sampled from the wrong file. Present since beta.92.
+- **#350: Folders with `[brackets]` in the name are no longer skipped** - The shared
+  first-audio-file helper used `glob.glob()`, which reads `[...]` as a pattern, so folders such as
+  `[audiobookbay] …` or `… [Ungekürzt]` found no audio. File validation, audio-credits analysis
+  and content analysis silently skipped them. The folder is now listed directly.
+
+## [0.9.0-beta.189] - 2026-12-15
+
+### Fixed
+- **#327: An Undo cut short by a crash is finished or reversed at startup** - History Undo now
+  records what it is about to move back (and marks the fix `undoing`) before touching any file.
+  If the process is killed mid-undo, startup recovery checks the disk: files still at the applied
+  location means the fix stands and Undo can be retried; files back at the original location that
+  match the recorded inventory means the undo is completed; anything else (both paths, neither, or
+  changed content) is flagged for manual recovery and nothing is deleted. A second Undo on a fix
+  that is already being undone is refused.
+
+## [0.9.0-beta.188] - 2026-12-15
+
+### Changed
+- **#347: Skaldleita's spoken-language result, with an explicit trust rule** - Skaldleita now
+  reports the language it heard (and, from its local fallback, a probability). A detection scored
+  0.80 or higher is used as-is; an unscored one (the usual case) is checked by LM's own audio
+  detection when enabled, otherwise preferred over a title-text guess. Before, any language that
+  came back with an identification skipped LM's own check outright.
+
+## [0.9.0-beta.185] - 2026-12-15
+
+### Fixed
+- **#344: Non-English audiobook intros are transcribed in their own language** - The local
+  Whisper step that reads the spoken intro ("This is *Title* by *Author*, read by *Narrator*")
+  forced English, so German, Dutch, French... intros came back as phonetic gibberish and the
+  book was misidentified or not identified. Whisper now detects the spoken language (a known
+  language can still be passed as a hint) and logs what it heard.
+
+## [0.9.0-beta.184] - 2026-12-15
+
+### Fixed
+- **#339: Library's All view could act on the wrong book** - In the default *All* view a row's
+  id was the book's id, but Apply, Reject, Undo and Dismiss send it as a fix id. Whenever a
+  book's id matched another book's fix id, those buttons acted on **that other book** (Apply on
+  *The Last Wish* applied *Season of Storms*' fix), or failed with "Fix not found". Rows now
+  carry their fix id, as in every other filter. A book with several history entries (for
+  example an old applied fix and a new pending one) now appears once, showing its pending fix or
+  else its newest entry, instead of once per entry.
+
+## [0.9.0-beta.182] - 2026-12-15
+
+### Fixed
+- **#336: Your preferred language needs evidence too** - A title's language guess was accepted
+  without proof when it matched your preferred language, so a Dutch user's
+  *Alien: Covenant Origins* was labelled Dutch. That label made LM keep the wrong original title
+  instead of applying a correction, and put English books into the Dutch language folder. Now
+  only English, for an English-preferring user, skips the evidence check; any other language
+  needs a function word or a letter distinctive to it. A title with no evidence is "unknown"
+  instead of being reported as English: it gets no language tag and passes the strict-language
+  filters. *Keep original titles* still protects titles in your language that carry no evidence
+  (*Die Verwandlung*, *Tintenherz*): such a title is kept when the suggestion looks like a
+  translation (no words in common), while a correction that shares words goes through.
+
+## [0.9.0-beta.181] - 2026-12-15
+
+### Changed
+- The navigation menu toggle has an accessible name (finishes #323's icon-button labels).
+- `docs/Home.md` summarises beta.172–181 instead of reporting beta.172.
+
+## [0.9.0-beta.180] - 2026-12-15
+
+### Fixed
+- **#333: Voice model is cached in the data folder** - The ~27 MB WeSpeaker model moved from
+  `~/.cache/library-manager/models` to `DATA_DIR/models` (override with `LM_MODEL_CACHE`). It no
+  longer fills the root disk on bare-metal installs, and Docker keeps it across container
+  recreates instead of downloading it again. An existing cached copy is moved over once.
+  Downloads go to a `.part` file and are renamed only when complete, so an interrupted
+  download can't leave a truncated model behind.
+
+## [0.9.0-beta.179] - 2026-12-15
+
+### Fixed
+- **#323: Edit buttons broke on titles with an apostrophe** - History, Queue and Library built
+  their Edit/Organize `onclick` handlers by wrapping HTML-escaped text in `'...'`. Browsers
+  decode the attribute before running it, so a title like *Ender's Game* became a JavaScript
+  syntax error and the button did nothing. Values are now passed as JSON (`tojson`, or the
+  new `jsArg()` helper in `common.js`).
+- **#323: Missing authors show as "Unknown author"** instead of a literal `None` in History
+  and in the Undo message. The Queue Edit dialog no longer pre-fills the author as `None`.
+- **#323: Icon-only buttons have accessible names** - History, Queue and Library icon
+  buttons now have an `aria-label` matching their tooltip.
+- **#323: No confusing tag note on Undo** - Undo no longer reports "No sidecar backup found"
+  when LM never rewrote the tags.
+- **#323: Dashboard activity shows series position `4`** instead of `B4`, and the narrator
+  and position cells are now HTML-escaped. They come from file tags and Skaldleita and were
+  previously inserted as raw HTML.
+
+## [0.9.0-beta.178] - 2026-12-15
+
+### Fixed
+- **#322: Author/Title folders no longer pass the scan on shape alone** - `The Witcher/last
+  wish unabridged` was counted "already correct" and never queued, so tags and audio were
+  never checked. The scan now flags an author folder that starts with "The" (`The Witcher`;
+  corporate authors such as `The Great Courses` are exempt), a title that contains `abridged` or
+  `unabridged`, and an all-lowercase title (scripts without letter case, such as CJK, are
+  exempt). Flagged books are queued for identification. Nothing is renamed without the usual
+  review.
+
+## [0.9.0-beta.177] - 2026-12-15
+
+### Fixed
+- **#319: Transcript bleed is trimmed from Skaldleita narrator/title values** - Values parsed
+  from spoken intros could carry the next sentence into a folder name
+  (`Lasher (David Hartley Margolin For These)`, `Perfect Shadow. Created`). LM now trims, for
+  Skaldleita audio-ID results only: a title at a sentence break followed by a credit word
+  (`Created`, `Written`, `Narrated`, `Chapter`, ...), and a narrator at a sentence end, a
+  *capitalized* credit or function word (`For`, `With`, `Chapter`, ...), an ALL-CAPS heading
+  word of 4+ letters, or a trailing clipped capital. Initials, abbreviations and co-narrator
+  credits (`R.C. Bray`, `Dr. Jane Smith`, `Kate Reading, RC Bray`, `Rob Inglis with Full
+  Cast`) are left alone, and every trim is logged. This backs up the
+  server-side fix in skaldleita#190.
+
+## [0.9.0-beta.176] - 2026-12-15
+
+### Fixed
+- **#321: History Undo is a verified, receipted transfer** - Undo inventories what it moves
+  back with SHA-256 hashes, moves it with the same no-overwrite, boundary-checked helper
+  apply's rollback uses, and requires the restored inventory to match. The result is
+  stored as the apply receipt's `rollback` inventory and digest, and the receipt shows
+  `rolled_back`. A mismatch, an error while verifying the restored files, or a failed
+  database write puts the files back at the applied location. If the restored content
+  differs from the original source (for example tags embedded after apply), the receipt
+  says so instead of implying a byte-identical restore. The emptied author folder is
+  removed after a folder undo, and a destination folder that existed empty before apply
+  is left in place. Known gap: a hard process kill between the move and the database
+  commit is not yet reconciled at startup (#327).
+
+## [0.9.0-beta.175] - 2026-12-15
+
+### Fixed
+- **#317: Junk folder names no longer veto correct audio identifications** - The audio-ID
+  sanity check compared answers against the whole absolute path, so library-root words and
+  placeholders made hash-named folders (e.g. `Unknown/a7f3k2`) reject a correct Skaldleita
+  database match. Only the folder hint and the book's own folder/file name now count, and
+  placeholders (`Unknown`, `None`, `Audiobook`, ...) and digit tokens (hashes, years) are
+  ignored. Informative folders still veto mismatched answers.
+  A single distinctive word in the book's own folder is still enough to reject a wrong
+  match (`Unknown - Dune` vs *Mistborn*), and download/torrent junk words (`Downloads`,
+  `complete`, `audiobookbay`, ...) are never evidence.
+
+## [0.9.0-beta.174] - 2026-12-15
+
+### Fixed
+- **#320: Rejecting a fix no longer keeps the rejected identity** - Reject and Reject All
+  restore the book's pre-proposal author/title and drop the rejected identification from
+  its profile (author/title/narrator/series/year/edition, book ID, Skaldleita book ID and
+  source), so the Library shows the real name and the corrections feed cannot target the
+  book as the rejected one. Audio fingerprint, voice IDs, ripper tag and language choices
+  are kept. Button status behavior is unchanged.
+  Only a pending (unapplied) fix can be rejected; an applied fix returns an error pointing
+  to Undo, instead of renaming the book in the database while its folder keeps the new
+  name. The rejected identification's confidence and verification layers are cleared too,
+  so the book isn't treated as already verified.
+
+## [0.9.0-beta.173] - 2026-12-15
+
+### Fixed
+- **#318: False book languages from edition metadata and short titles** - Skaldleita's
+  audio-ID `language` (the catalog language of one matched edition) no longer becomes a
+  book's language; only Skaldleita's `detected_language` describes the audio, and the
+  edition value is kept as `edition_language`. Title language guesses now need evidence:
+  a non-preferred Latin-script language requires a function word (or, for languages without
+  a word list, a letter distinctive to it, such as Czech `ů`), so short English titles
+  are no longer tagged Dutch/Latvian/French, kept as "foreign originals", or filtered out
+  for non-English users. The four duplicated title detectors now share one implementation.
+
+## [0.9.0-beta.172] - 2026-12-15
+
+### Security
+- **#314: Private video receipts before first write** — The loopback video organizer
+  uses one symlink-free, private-parent, inode-bound connection path for startup,
+  apply, and verify. It creates or tightens its SQLite ledger as mode 0600 before
+  schema initialization, binds application/schema versions, validates the exact table
+  and partial-unique-index definitions, and rejects substituted files, hard links,
+  non-regular paths, added triggers/views, or permissive lookalike schemas.
+
+## [0.9.0-beta.171] - 2026-12-15
+
+### Added
+- Preserve explicit Skaldleita book IDs separately from ASIN/ISBN profile IDs,
+  with the configured provider endpoint as their namespace.
+- Opt-in Skaldleita metadata corrections (#205): startup/daily polling, durable
+  checkpoints, dashboard count, review and explicit metadata application with
+  decision receipts, status filters and bounded older/newest review pages.
+  Receiving and safe automatic application default off.
+  Corrections change stored LM metadata only, never files or audio tags; locks,
+  stale metadata and identity conflicts remain protected. Requires a compatible
+  deployed corrections feed; coordinated release/live acceptance is pending.
+
+## [0.9.0-beta.169] - 2026-08-26
+
+### Fixed
+- **#312: Jellyfin 10.11 exact video visibility** — Independent video-move
+  verification no longer relies on the removed `AnyProviderIdEquals` query parameter.
+  It enumerates only the configured destination library in bounded 200-item pages,
+  matches TMDb/IMDb identity locally, requires exactly one match, and fails closed on
+  malformed, duplicate, oversized, truncated, or unavailable observations.
+
+## [0.9.0-beta.168] - 2026-08-26
+
+### Added
+- **No-signup Skaldleita access** — When no personal key is configured, metadata,
+  ISBN, fingerprint, narrator, voice, contribution, and audio-identification requests
+  use Library Manager's bundled shared credential. Requests use the configured
+  `bookdb_url` and include the signed full Library Manager version on every protected
+  route; personal keys remain supported and are always preferred when configured.
+
+### Safety
+- **Terminal authentication denials** — A Skaldleita `401` or `403` aborts the current
+  watch task and suppresses further protected metadata/audio workflow traffic until
+  restart or explicit personal-key replacement/removal. A rejected personal key is
+  never retried with the shared credential. Settings key validation reports a rejection
+  without arming the workflow denial state; `429` remains temporary and honors normal
+  rate-limit handling.
+- **Coordinated old-client gate** — Skaldleita checks IP bans, blocked/minimum Library
+  Manager versions, and request signatures before authorizing either shared or personal
+  keys. This keeps quarantined or looping old clients denied even when they know the
+  bundled key, while the shared tier remains rate-limited per source IP.
+
+### Fixed
+- **Container entrypoint version signing** — Docker and Unraid start `app.py` as the
+  `__main__` module. Skaldleita requests now resolve `APP_VERSION` from that real startup
+  mode instead of signing as `LibraryManager/unknown` and being rejected by the client
+  version gate.
+- **Narrator lookup miss remains non-terminal** — Library Manager no longer follows a
+  normal voice lookup miss by calling Skaldleita's intentionally dashboard-only curated
+  narrator-write route, which would return a terminal `403` for ordinary users. Voice
+  signatures continue through the separate supported contribution workflow.
+- **Accurate personal-key controls** — Settings shows validation only for a saved
+  personal key, states the current equal 300/hour shared and personal allowances, and
+  explains that removing a personal key restores no-signup shared access.
+
+## [0.9.0-beta.167] - 2026-08-25
+
+### Added
+- **#306: Independent video move verification** — The loopback organization service
+  accepts a separately signed, non-mutating verification request bound to the exact
+  operation, approval, catalogue/provider identity, configured roots, and destination
+  library. It proves the binding against the digest-only committed receipt, then freshly
+  re-reads the exact Radarr destination and Jellyfin provider identity so an external
+  policy gate does not need to trust the mutation response.
+
+### Safety
+- Verification cannot create a receipt, move files, accept a different plan for an
+  existing operation, or expose configured paths, titles, credentials, and adapter
+  errors. Missing, mismatched, non-committed, drifted, or unavailable evidence fails
+  closed with a bounded code.
+
+### Fixed
+- **#307: Truthful offline integration probes** — The Docker harness now queries SQLite
+  through the Python runtime present in the production image, rejects execution and
+  non-numeric failures instead of treating them as zero, waits on persisted scan output
+  in offline mode, and does not demand online identity outcomes from deliberately
+  disabled provider layers.
+
+## [0.9.0-beta.166] - 2026-08-25
+
+### Fixed
+- **Runtime ffprobe discovery** — A missing executable is no longer cached permanently;
+  long-running installs detect ffprobe after a package install or tool-volume mount while
+  continuing to cache a discovered path.
+- **Neutral out-of-section finding** — Plex reconciliation uses `[path unavailable]` for
+  any finding outside its configured section roots and never confirms a host-root
+  relationship to the browser.
+
+## [0.9.0-beta.165] - 2026-08-25
+
+### Added
+- **Modular Video dashboard** — Movies and TV are independently opt-in. A separate Flask
+  blueprint lists only enabled Plex sections and renders responsive stranded/phantom
+  reconciliation without receiving the organization service's signing secret or a file
+  mutation verb.
+- **Read-only Plex reconciliation API** — Versioned status, section, and exact-section
+  result endpoints expose bounded relative findings instead of configured host roots.
+  Disabled managers cannot query their section type and mutation methods remain absent.
+
+## [0.9.0-beta.164] - 2026-08-25
+
+### Added
+- **Video organization coordinator** — Approved movie-length movie moves now have a
+  provider-neutral phase-4 core that requires authoritative idle evidence, requests file
+  movement through the catalogue adapter, independently verifies the destination and
+  exact media-server identity, records a title/path-free receipt, blocks duplicate active
+  operations and approval reuse, and performs a verified provider rollback on failed
+  postconditions.
+- **Capability-bound video adapters** — Narrow Radarr/Jellyfin adapters and a loopback-only
+  service accept one canonical HMAC-signed plan using configured opaque root/library IDs.
+  Radarr receives `moveFiles=true`; commit requires exact root/file readback plus one exact
+  provider identity in the intended Jellyfin library. Credentials and adapter exception
+  prose never enter the mode-0600 digest-only receipt. Live adapter acceptance remains.
+
+### Fixed
+- **Bounded Docker build context** — Production image builds exclude `test-env/`, so the
+  integration harness's generated multi-gigabyte chaos library is mounted only at runtime
+  instead of being copied into the build context.
+
+## [0.9.0-beta.163] - 2026-08-25
+
+### Fixed
+- **#303: Bounded ffmpeg audio probes** — Audio validation, intro extraction, fingerprinting, and voice-embedding ffmpeg commands now run with a 2 GiB per-process address-space ceiling on POSIX hosts, cap individual ffmpeg allocations, disable non-audio streams, and explicitly select the first audio stream. Pathological media now fails the probe instead of exhausting host memory.
+
+### Operations
+- **Systemd memory containment** — The documented service and checked-in drop-in apply `MemoryHigh=2G`, `MemoryMax=4G`, `MemorySwapMax=1G`, and `OOMPolicy=continue`, containing oversized audio children while keeping the web process available. Operators using deliberately large local models can raise the values explicitly.
+
+## [0.9.0-beta.162] - 2026-08-25
+
+### Added
+- **#292/#298: Verified watch-folder pre-sort** — An opt-in stage now detects multi-book bundles, multipart sibling folders, and redundant nested folders before normal watch-folder ingestion. Explicit book/volume markers and safe multipart/flatten layouts produce high-confidence plans; ambiguous bundles stay pending unless Skaldleita fingerprints assign every audio file across at least two book identities. Multiple chapter files with the same identity stay grouped together. Shared companion files, symlinks, collisions, and partially identified content block unattended apply.
+- **Complete pre-sort handoff receipts** — Every regular source file is SHA-256 hashed before an operation begins. SQLite stores the exact source/destination mapping, byte size, hash, aggregate digest, verification state, and rollback state. Sources are re-hashed immediately before moving, every destination is verified, and no existing path is overwritten.
+- **Pre-sort review UI** — The new Pre-sort page exposes pending/applied/rejected plans, full inventories, confidence and safety reasoning, Apply, Reject, receipt inspection, and verified Undo. The Dashboard links directly to pending handoffs and Settings controls the opt-in feature, high-confidence auto-apply, fingerprint lookup, and settle time.
+
+### Safety
+- **Rollback and interrupted-operation recovery** — A receipt is committed before the first move and updated after each file. Failures trigger a verified compensating rollback; startup reconciles interrupted operations and refuses to guess when both sides, neither side, or mismatched content make recovery ambiguous.
+- **Scope boundary** — Multipart merge combines folders into one collision-safe folder; it does not concatenate or convert audio into M4B. Pre-sort receipts improve transfer accuracy but do not replace independent filesystem or hardware backups.
+
+## [0.9.0-beta.161] - 2026-08-25
+
+### Fixed
+- **#300: Verified, rollback-safe apply-fix transfers** — Applying a fix no longer leaves files at the destination when the critical `books`, `history`, or `queue` database transaction fails. Known `books.path` collisions are rejected before the move; other post-move failures compensate back to the exact source without overwriting either side. Folder and loose-file moves are both covered, empty destinations are restored, fallback source paths are revalidated against configured roots, and undo uses the receipt's exact moved object for loose files.
+
+### Added
+- **SHA-256 transfer receipts** — Every apply-fix handoff now persists a complete source inventory before the move, including relative paths, entry types, sizes, and per-file SHA-256 hashes. The destination must match that receipt exactly before the database transaction commits. Rollbacks are inventoried and verified again; unresolved states retain exact source/destination paths and require manual recovery.
+- **Interrupted-operation recovery** — Startup reconciles durable `applying` operations. Verified restorations return safely to Pending; ambiguous paths or inventory mismatches are marked for manual recovery instead of being guessed.
+- **History receipt viewer** — Applied and rolled-back History entries show their receipt state and expose source, destination, and rollback inventories through a new modal and `/api/file-operation-receipt/<id>` endpoint.
+
+## [0.9.0-beta.160] - 2026-08-20
+
+### Added
+- **#294: `{asin}` custom naming template variable** — The book's Audible ASIN can now be used in custom naming templates (e.g. `{author}/{series}/{series_num.pad(2)} - {title} [{asin}]`). The value comes from the persisted book profile and is only emitted when it passes ASIN validation (`looks_like_asin`), so ISBNs and internal IDs never land in folder names. Empty when no valid ASIN is known; existing cleanup removes leftover empty brackets. Added to the clickable variable list and live preview in Settings.
+- **#200: Separate template for standalone books** — New optional `custom_naming_template_standalone` setting. When set, books without a series use it instead of the main custom template; empty keeps the previous behavior. Settings UI shows a second input with its own no-series live preview, and the tag buttons insert into whichever template field was focused last.
+- **#295: Preserve ripper/release tags** — New `ripper_tags` setting (comma-separated list). A matching trailing `-Tag` on the original folder is detected case-insensitively, kept out of search/matching titles (`clean_search_title` strips it), persisted on the book profile (`BookProfile.ripper`, survives rescans and renames), and exposed as the `{ripper}` custom template variable. Unlisted trailing words are never treated as ripper tags, so legitimate hyphenated titles are untouched.
+
+### Performance
+- **#289: Database indexes** — Added indexes for hot query paths: `history(status)`, `history(book_id)`, `queue(book_id)`, `books(verification_layer)`, `books(status)`. Eliminates full-table scans on dashboard counts, queue lookups, and layer pipeline fetches.
+- **#290: Orphan files cache** — `/api/library` no longer walks every author directory on disk per request. Orphan scan results are cached for 5 minutes; viewing the orphan tab or running organize forces a fresh scan, and organizing invalidates the cache. Especially noticeable on network drives.
+
+## [0.9.0-beta.159] - 2026-08-17
+
+### Fixed
+- **#215: Watch-folder worker 'database is locked' contention** — `watch_folder_mark_processed()` now accepts the watch worker's existing connection (`conn=`) instead of opening a second writer per call, and all three call sites in `process_watch_folder()` use it. Exception paths in the watch worker now roll back, so a failed books insert no longer leaves the worker's write transaction open to stall later items.
+
+## [0.9.0-beta.158] - 2026-08-17
+
+### Fixed
+- **#291: Summary books matched instead of actual titles** — Third-party summary/derivative editions (IRB Media, Start Publishing Notes, Instaread, Trivion Books, etc.) no longer win matches against primary audiobooks. New `is_summary_match()` filter rejects summary titles ("Summary of…", "Study Guide", "Key Takeaways", …) and known summary-mill authors in `gather_all_api_candidates()`, the single-result `validate_result()` path, and `search_bookdb_api()` — unless the source filename itself says "summary". The AI verification prompt now also explicitly disallows summary/derivative books.
+
 ## [0.9.0-beta.157] - 2026-08-13
 
 ### Added

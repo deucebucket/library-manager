@@ -88,6 +88,108 @@ def init_db(db_path=None):
         FOREIGN KEY (book_id) REFERENCES books(id)
     )''')
 
+    # Issue #300: durable handoff receipts for apply-fix filesystem moves.
+    # A receipt is committed before the move and retains every source,
+    # destination, and rollback inventory entry with its SHA-256 digest.
+    c.execute('''CREATE TABLE IF NOT EXISTS file_operations (
+        id INTEGER PRIMARY KEY,
+        history_id INTEGER,
+        book_id INTEGER,
+        operation_type TEXT NOT NULL,
+        source_path TEXT NOT NULL,
+        destination_path TEXT NOT NULL,
+        database_destination TEXT NOT NULL,
+        source_digest TEXT,
+        destination_digest TEXT,
+        rollback_digest TEXT,
+        status TEXT NOT NULL DEFAULT 'preparing',
+        destination_existed INTEGER DEFAULT 0,
+        error_message TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        verified_at TIMESTAMP,
+        FOREIGN KEY (history_id) REFERENCES history(id),
+        FOREIGN KEY (book_id) REFERENCES books(id)
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS file_operation_inventory (
+        id INTEGER PRIMARY KEY,
+        operation_id INTEGER NOT NULL,
+        phase TEXT NOT NULL,
+        relative_path TEXT NOT NULL,
+        entry_type TEXT NOT NULL,
+        size INTEGER NOT NULL DEFAULT 0,
+        sha256 TEXT,
+        verified INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY (operation_id) REFERENCES file_operations(id),
+        UNIQUE(operation_id, phase, relative_path)
+    )''')
+
+    # Issues #292/#298: reviewable watch-folder pre-sort plans and durable,
+    # per-file handoff receipts. Plans never change files; applying a plan
+    # creates an operation row before the first move so startup can recover it.
+    c.execute('''CREATE TABLE IF NOT EXISTS presort_plans (
+        id INTEGER PRIMARY KEY,
+        plan_key TEXT UNIQUE NOT NULL,
+        watch_root TEXT NOT NULL,
+        action TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        source_paths TEXT NOT NULL,
+        confidence TEXT NOT NULL,
+        reason TEXT,
+        applicable INTEGER NOT NULL DEFAULT 0,
+        auto_applicable INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        operation_id INTEGER,
+        error_message TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        applied_at TIMESTAMP
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS presort_plan_items (
+        id INTEGER PRIMARY KEY,
+        plan_id INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        source_path TEXT NOT NULL,
+        destination_path TEXT,
+        entry_type TEXT NOT NULL DEFAULT 'file',
+        size INTEGER NOT NULL DEFAULT 0,
+        sha256 TEXT,
+        note TEXT,
+        FOREIGN KEY (plan_id) REFERENCES presort_plans(id),
+        UNIQUE(plan_id, position)
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS presort_operations (
+        id INTEGER PRIMARY KEY,
+        plan_id INTEGER NOT NULL,
+        operation_type TEXT NOT NULL,
+        watch_root TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'applying',
+        source_digest TEXT,
+        destination_digest TEXT,
+        rollback_digest TEXT,
+        error_message TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        verified_at TIMESTAMP,
+        FOREIGN KEY (plan_id) REFERENCES presort_plans(id)
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS presort_operation_items (
+        id INTEGER PRIMARY KEY,
+        operation_id INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        source_path TEXT NOT NULL,
+        destination_path TEXT NOT NULL,
+        entry_type TEXT NOT NULL DEFAULT 'file',
+        size INTEGER NOT NULL DEFAULT 0,
+        sha256 TEXT NOT NULL,
+        source_verified INTEGER NOT NULL DEFAULT 0,
+        moved INTEGER NOT NULL DEFAULT 0,
+        destination_verified INTEGER NOT NULL DEFAULT 0,
+        rollback_verified INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY (operation_id) REFERENCES presort_operations(id),
+        UNIQUE(operation_id, position)
+    )''')
+
     # Add status and error_message columns if they don't exist (migration)
     try:
         c.execute("ALTER TABLE history ADD COLUMN status TEXT DEFAULT 'pending_fix'")
@@ -107,7 +209,9 @@ def init_db(db_path=None):
         'new_edition TEXT',
         'new_variant TEXT',
         'embed_status TEXT',
-        'embed_error TEXT'
+        'embed_error TEXT',
+        'move_destination TEXT',
+        'move_destination_existed INTEGER DEFAULT 0'
     ]
     for col_def in metadata_columns:
         try:
@@ -205,6 +309,22 @@ def init_db(db_path=None):
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )''')
 
+    # Issue #289: indexes for hot query paths (dashboard counts, queue lookups,
+    # layer pipeline fetches). books.path is already indexed via UNIQUE.
+    c.execute('CREATE INDEX IF NOT EXISTS idx_history_status ON history(status)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_history_book_id ON history(book_id)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_queue_book_id ON queue(book_id)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_books_verification_layer ON books(verification_layer)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_books_status ON books(status)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_file_operations_history_id ON file_operations(history_id)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_file_operations_status ON file_operations(status)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_file_inventory_operation_phase ON file_operation_inventory(operation_id, phase)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_presort_plans_status ON presort_plans(status)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_presort_plan_items_plan ON presort_plan_items(plan_id)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_presort_operations_plan ON presort_operations(plan_id)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_presort_operations_status ON presort_operations(status)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_presort_operation_items_operation ON presort_operation_items(operation_id)')
+
     conn.commit()
     conn.close()
 
@@ -237,26 +357,35 @@ def watch_folder_is_processed(path, db_path=None):
         conn.close()
 
 
-def watch_folder_mark_processed(path, outcome, error_message=None, db_path=None):
+def watch_folder_mark_processed(path, outcome, error_message=None, db_path=None, conn=None):
     """Record that a watch-folder path has been handled.
 
     outcome: 'moved' | 'move_failed' | 'unknown_author' | 'aborted_by_server'
     Issue #208.
+
+    Issue #215: pass the watch worker's own connection as ``conn`` so the
+    write rides the worker's transaction instead of opening a second
+    connection that stalls for the full busy_timeout against either the
+    scan worker's write lock or the worker's own uncommitted transaction.
+    When ``conn`` is given we commit on it; the worker owns transaction
+    lifetime for its item either way.
     """
+    sql = '''INSERT OR REPLACE INTO watch_folder_processed
+             (path, processed_at, outcome, error_message)
+             VALUES (?, CURRENT_TIMESTAMP, ?, ?)'''
+    if conn is not None:
+        conn.execute(sql, (path, outcome, error_message))
+        conn.commit()
+        return
     p = db_path or _db_path
     if not p:
         return
-    conn = sqlite3.connect(p, timeout=30)
+    own_conn = sqlite3.connect(p, timeout=30)
     try:
-        conn.execute(
-            '''INSERT OR REPLACE INTO watch_folder_processed
-               (path, processed_at, outcome, error_message)
-               VALUES (?, CURRENT_TIMESTAMP, ?, ?)''',
-            (path, outcome, error_message)
-        )
-        conn.commit()
+        own_conn.execute(sql, (path, outcome, error_message))
+        own_conn.commit()
     finally:
-        conn.close()
+        own_conn.close()
 
 
 def cleanup_garbage_entries(db_path=None):

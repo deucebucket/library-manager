@@ -126,7 +126,8 @@
                                            name="custom_naming_template" id="custom_naming_template"
                                            value="{{ config.custom_naming_template or '{author}/{title}' }}"
                                            placeholder="{author}/{title}"
-                                           oninput="updateNamingPreview()">
+                                           oninput="updateNamingPreview()"
+                                           onfocus="activeTemplateInputId = this.id">
                                     <button type="button" class="btn btn-outline-secondary" onclick="clearNamingTemplate()">
                                         <i class="bi bi-x-lg"></i>
                                     </button>
@@ -145,6 +146,8 @@
                                         <button type="button" class="btn btn-sm btn-outline-warning naming-tag" onclick="insertTag('{series_num.pad(2)}')" title="Zero-pad to 2 digits: 1→01, 10→10">{series_num.pad(2)}</button>
                                         <button type="button" class="btn btn-sm btn-outline-success naming-tag" onclick="insertTag('{narrator}')">{narrator}</button>
                                         <button type="button" class="btn btn-sm btn-outline-secondary naming-tag" onclick="insertTag('{year}')">{year}</button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary naming-tag" onclick="insertTag('{asin}')" title="Audible ASIN (empty if none): B002V0QCYU">{asin}</button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary naming-tag" onclick="insertTag('{ripper}')" title="Preserved ripper/release tag (empty if none): -H2OKing">{ripper}</button>
                                         <button type="button" class="btn btn-sm btn-outline-primary naming-tag" onclick="insertTag('{language}')" title="Full language name: English, Russian, Polish">{language}</button>
                                         <button type="button" class="btn btn-sm btn-outline-primary naming-tag" onclick="insertTag('{lang_code}')" title="ISO code: en, ru, pl (or eng, rus, pol with ISO 639-2 code format)">{lang_code}</button>
                                         <button type="button" class="btn btn-sm btn-outline-primary naming-tag" onclick="insertTag('{lang_flag}')" title="Flag emoji: 🇬🇧, 🇷🇺, 🇵🇱">{lang_flag}</button>
@@ -155,6 +158,36 @@
 
                                 <div class="alert alert-dark small py-2 mb-0">
                                     <strong>Preview:</strong> <code id="preview-output">Brandon Sanderson/The Final Empire</code>
+                                </div>
+
+                                <!-- Issue #200: Separate template for standalone (non-series) books -->
+                                <div class="mt-3">
+                                    <label class="form-label">Standalone Book Template <small class="text-muted">(optional)</small></label>
+                                    <div class="input-group mb-2">
+                                        <input type="text" class="form-control bg-dark text-light font-monospace"
+                                               name="custom_naming_template_standalone" id="custom_naming_template_standalone"
+                                               value="{{ config.custom_naming_template_standalone or '' }}"
+                                               placeholder="Leave empty to use the main template for all books"
+                                               oninput="updateNamingPreview()"
+                                               onfocus="activeTemplateInputId = this.id">
+                                        <button type="button" class="btn btn-outline-secondary" onclick="clearNamingTemplate()">
+                                            <i class="bi bi-x-lg"></i>
+                                        </button>
+                                    </div>
+                                    <small class="text-muted d-block mb-1"><i class="bi bi-info-circle"></i> Used for books <strong>without</strong> a series. If empty, the main template applies to all books.</small>
+                                    <div class="alert alert-dark small py-2 mb-0">
+                                        <strong>Preview (no series):</strong> <code id="preview-output-standalone">Brandon Sanderson/The Final Empire</code>
+                                    </div>
+                                </div>
+
+                                <!-- Issue #295: Ripper/release tag preservation -->
+                                <div class="mt-3">
+                                    <label class="form-label">Ripper/Release Tags <small class="text-muted">(optional)</small></label>
+                                    <input type="text" class="form-control bg-dark text-light font-monospace"
+                                           name="ripper_tags" id="ripper_tags"
+                                           value="{{ config.ripper_tags or '' }}"
+                                           placeholder="H2OKing, SomeOtherGroup">
+                                    <small class="text-muted d-block mt-1"><i class="bi bi-info-circle"></i> Comma-separated list. A matching trailing <code>-Tag</code> on the original folder is preserved and available as <code>{ripper}</code> instead of being lost during renaming.</small>
                                 </div>
                             </div>
 
@@ -313,7 +346,7 @@
                                     <br><small class="text-muted">Auto-organize new audiobooks from a folder</small>
                                 </label>
                             </div>
-                            <div id="watch-options" class="mt-3" style="display: {% if config.watch_mode %}block{% else %}none{% endif %};">
+                            <div id="watch-options" class="mt-3" style="display: {% if config.watch_mode or config.presort_enabled %}block{% else %}none{% endif %};">
                                 <div class="mb-2">
                                     <label class="form-label small mb-1">Input Folder</label>
                                     <input type="text" class="form-control form-control-sm bg-dark text-light"
@@ -353,6 +386,46 @@
                                     <input class="form-check-input" type="checkbox" name="watch_delete_empty_folders" id="watch_delete_empty_folders"
                                            {% if config.watch_delete_empty_folders is not defined or config.watch_delete_empty_folders %}checked{% endif %}>
                                     <label class="form-check-label small" for="watch_delete_empty_folders">Delete empty folders after moving</label>
+                                </div>
+                                <hr class="my-3">
+                                <div class="form-check form-switch mb-2">
+                                    <input class="form-check-input" type="checkbox" name="presort_enabled" id="presort_enabled"
+                                           {% if config.presort_enabled %}checked{% endif %} onchange="togglePresortOptions()">
+                                    <label class="form-check-label" for="presort_enabled">
+                                        <strong>Verified Pre-sort</strong>
+                                        <span class="badge bg-info text-dark">BETA</span>
+                                        <br><small class="text-muted">Plan multi-book splits, multipart folder merges, and nested-folder flattening before ingestion.</small>
+                                    </label>
+                                </div>
+                                <div id="presort-options" class="ms-4" style="display: {% if config.presort_enabled %}block{% else %}none{% endif %};">
+                                    <div class="form-check form-switch mb-2">
+                                        <input class="form-check-input" type="checkbox" name="presort_auto_apply" id="presort_auto_apply"
+                                               {% if config.presort_auto_apply %}checked{% endif %}>
+                                        <label class="form-check-label small" for="presort_auto_apply">
+                                            Auto-apply high-confidence plans
+                                            <br><span class="text-muted">Medium-confidence and unassigned files always wait for review.</span>
+                                        </label>
+                                    </div>
+                                    <div class="form-check form-switch mb-2">
+                                        <input class="form-check-input" type="checkbox" name="presort_use_fingerprints" id="presort_use_fingerprints"
+                                               {% if config.presort_use_fingerprints is not defined or config.presort_use_fingerprints %}checked{% endif %}>
+                                        <label class="form-check-label small" for="presort_use_fingerprints">
+                                            Identify ambiguous files with Skaldleita fingerprints
+                                            <br><span class="text-muted">Exact fingerprint matches can promote a distinctly named bundle to high confidence without AI tokens.</span>
+                                        </label>
+                                    </div>
+                                    <div class="mb-2">
+                                        <label class="form-label small mb-1" for="presort_settle_seconds">Settle time</label>
+                                        <div class="input-group input-group-sm">
+                                            <input type="number" class="form-control bg-dark text-light" name="presort_settle_seconds"
+                                                   id="presort_settle_seconds" value="{{ config.presort_settle_seconds or 300 }}" min="30" max="86400">
+                                            <span class="input-group-text bg-dark text-light">sec</span>
+                                        </div>
+                                        <small class="text-muted">Every source must remain unchanged for this long before a plan is created.</small>
+                                    </div>
+                                    <a class="btn btn-sm btn-outline-info" href="/presort">
+                                        <i class="bi bi-diagram-3"></i> Review Pre-sort Plans
+                                    </a>
                                 </div>
                             </div>
                         </div>
@@ -396,6 +469,31 @@
                                     </label>
                                 </div>
                             </div>
+                        </div>
+                    </div>
+
+                    <!-- Video Managers -->
+                    <div class="card mb-3">
+                        <div class="card-header py-2">
+                            <i class="bi bi-film"></i> Video Libraries
+                            <span class="badge bg-info float-end">BETA</span>
+                        </div>
+                        <div class="card-body">
+                            <p class="small text-muted">Enable only the managers you use. This surface reconciles Plex with disk and has no file-move capability.</p>
+                            <div class="form-check form-switch mb-2">
+                                <input class="form-check-input" type="checkbox" name="movie_manager_enabled" id="movie_manager_enabled"
+                                       {% if config.movie_manager_enabled %}checked{% endif %}>
+                                <label class="form-check-label" for="movie_manager_enabled"><strong>Enable Movies</strong></label>
+                            </div>
+                            <div class="form-check form-switch mb-3">
+                                <input class="form-check-input" type="checkbox" name="tv_manager_enabled" id="tv_manager_enabled"
+                                       {% if config.tv_manager_enabled %}checked{% endif %}>
+                                <label class="form-check-label" for="tv_manager_enabled"><strong>Enable TV</strong></label>
+                            </div>
+                            <label class="form-label" for="plex_db_path">Plex database path</label>
+                            <input class="form-control bg-dark text-light font-monospace" type="text" name="plex_db_path" id="plex_db_path"
+                                   value="{{ config.plex_db_path or '' }}" placeholder="/path/to/com.plexapp.plugins.library.db">
+                            <small class="text-muted">Absolute path; opened read-only. Configure the container mount before enabling a manager.</small>
                         </div>
                     </div>
                 </div>
@@ -515,7 +613,7 @@
                                     </option>
                                 </select>
                                 <small class="text-muted d-block mt-1">
-                                    Full Trust: Skaldleita GPU Whisper + 50M book database is usually accurate. Use AI only when needed.
+                                    Full Trust: accept high-confidence Skaldleita GPU Whisper/database matches. Use AI only when needed.
                                 </small>
                             </div>
 
@@ -602,7 +700,7 @@
                                     <i class="bi bi-cloud-arrow-up text-primary"></i> Use Skaldleita for Audio ID
                                     <span class="badge bg-success">Recommended</span>
                                     <span class="hint-icon" aria-label="Help">?<span class="hint-text">{{ hints.skaldleita }}</span></span>
-                                    <br><small class="text-muted">GPU Whisper + 50M book database. Requires a Skaldleita API key. Disable to use your own AI/Whisper.</small>
+                                    <br><small class="text-muted">GPU Whisper with Skaldleita's live metadata index. Uses the shared key when no personal key is saved. Disable to use your own AI/Whisper.</small>
                                 </label>
                             </div>
 
@@ -754,7 +852,7 @@
                     <div class="card mb-3">
                         <div class="card-header py-2">
                             <i class="bi bi-key"></i> API Keys
-                            <small class="text-muted float-end">Enter all keys - system uses fallbacks automatically</small>
+                            <small class="text-muted float-end">Personal keys are optional where noted</small>
                         </div>
                         <div class="card-body">
                             <!-- Gemini API Key -->
@@ -777,7 +875,7 @@
                                     </button>
                                     {% endif %}
                                 </div>
-                                <small class="text-muted">Free at <a href="https://aistudio.google.com" target="_blank">aistudio.google.com</a> - 14,400 calls/day</small>
+                                <small class="text-muted">Configure at <a href="https://aistudio.google.com" target="_blank" rel="noopener noreferrer">aistudio.google.com</a>; account and model limits vary.</small>
                             </div>
 
                             <!-- OpenRouter API Key -->
@@ -807,7 +905,7 @@
                             <div class="mb-3">
                                 <label class="form-label">
                                     <i class="bi bi-book text-primary"></i> Skaldleita API Key
-                                    <span class="badge bg-warning text-dark ms-1">Required</span>
+                                    <span class="badge bg-secondary ms-1">Optional</span>
                                 </label>
 
                                 <!-- Instance ID display -->
@@ -825,10 +923,10 @@
                                     <button class="btn btn-outline-secondary" type="button" onclick="togglePasswordVisibility('bookdb_api_key')" title="Show/hide key">
                                         <i class="bi bi-eye"></i>
                                     </button>
-                                    <button class="btn btn-outline-info" type="button" onclick="validateSkaldleitaKey()" title="Validate key">
+                                    {% if config.has_bookdb_api_key %}
+                                    <button class="btn btn-outline-info" type="button" onclick="validateSkaldleitaKey()" title="Validate saved personal key">
                                         <i class="bi bi-check-circle"></i>
                                     </button>
-                                    {% if config.has_bookdb_api_key %}
                                     <span class="input-group-text bg-success text-white"><i class="bi bi-check"></i></span>
                                     <button class="btn btn-outline-danger" type="button" onclick="clearApiKey('bookdb_api_key')" title="Remove key">
                                         <i class="bi bi-trash"></i>
@@ -845,8 +943,8 @@
                                     </div>
                                     <div class="card-body">
                                         <p class="small text-muted mb-2">
-                                            Skaldleita now requires an API key for metadata and audio identification.
-                                            Your key will be emailed to you and automatically applied.
+                                            No signup is required: Library Manager uses a heavily rate-limited shared key by default.
+                                            Register a personal key for a dedicated credential and email-based recovery; it will be emailed to you and automatically applied.
                                         </p>
                                         <div class="mb-2">
                                             <label class="form-label small mb-1">Email Address</label>
@@ -862,7 +960,7 @@
                                 {% endif %}
 
                                 <small class="text-muted d-block mt-1">
-                                    Required to use Skaldleita. Already have a key? Paste it above and save settings.
+                                    The shared key works without signup at 300 requests/hour per source IP. A personal key is optional and currently has the same hourly allowance.
                                 </small>
                             </div>
 
@@ -1128,7 +1226,7 @@
                                         <input type="checkbox" class="form-check-input me-2" checked data-chain="text" value="{{ provider }}">
                                         <span class="me-auto">
                                             {% if provider == 'gemini' %}
-                                            <strong>Gemini/Gemma</strong> <small class="text-success">(Free tier)</small>
+                                            <strong>Gemini/Gemma</strong> <small class="text-muted">(hosted)</small>
                                             {% elif provider == 'openrouter' %}
                                             <strong>OpenRouter</strong> <small class="text-info">(Free models)</small>
                                             {% elif provider == 'ollama' %}
@@ -1145,7 +1243,7 @@
                                         <input type="checkbox" class="form-check-input me-2" data-chain="text" value="{{ provider }}">
                                         <span class="me-auto">
                                             {% if provider == 'gemini' %}
-                                            <strong>Gemini/Gemma</strong> <small class="text-success">(Free tier)</small>
+                                            <strong>Gemini/Gemma</strong> <small class="text-muted">(hosted)</small>
                                             {% elif provider == 'openrouter' %}
                                             <strong>OpenRouter</strong> <small class="text-info">(Free models)</small>
                                             {% elif provider == 'ollama' %}
@@ -1624,6 +1722,22 @@
 
         <!-- ==================== INTEGRATIONS TAB ==================== -->
         <div class="tab-pane fade" id="tab-integrations">
+            <div class="card mb-4" id="correction-settings">
+                <div class="card-header">Skaldleita metadata corrections</div>
+                <div class="card-body">
+                    <div class="form-check form-switch mb-2">
+                        <input class="form-check-input" type="checkbox" name="receive_corrections" id="receive_corrections" {% if config.receive_corrections %}checked{% endif %}>
+                        <label class="form-check-label" for="receive_corrections">Receive corrections (opt in)</label>
+                    </div>
+                    <p class="small text-muted">Check at startup and every 24 hours. A supported Skaldleita corrections feed is required. Review proposed changes on the Corrections page.</p>
+                    <div class="form-check form-switch mb-2">
+                        <input class="form-check-input" type="checkbox" name="auto_apply_corrections" id="auto_apply_corrections" {% if config.auto_apply_corrections %}checked{% endif %}>
+                        <label class="form-check-label" for="auto_apply_corrections">Automatically apply safe metadata corrections</label>
+                    </div>
+                    <p class="small text-muted">Independent opt-in; receiving must also be enabled. Changes affect stored LM metadata only, never file paths or audio tags. Identity changes, locks and conflicts require review or remain blocked.</p>
+                    <a href="/corrections" class="btn btn-sm btn-outline-info">Review corrections</a>
+                </div>
+            </div>
             <h5 class="mb-3"><i class="bi bi-terminal"></i> Post-Processing Hooks</h5>
             {% include 'hooks_settings.html' %}
 
@@ -2034,7 +2148,14 @@ function toggleEmbeddingOptions() {
 }
 
 function toggleWatchOptions() {
-    document.getElementById('watch-options').style.display = document.getElementById('watch_mode').checked ? 'block' : 'none';
+    const watchEnabled = document.getElementById('watch_mode').checked;
+    const presortEnabled = document.getElementById('presort_enabled').checked;
+    document.getElementById('watch-options').style.display = watchEnabled || presortEnabled ? 'block' : 'none';
+}
+
+function togglePresortOptions() {
+    document.getElementById('presort-options').style.display = document.getElementById('presort_enabled').checked ? 'block' : 'none';
+    toggleWatchOptions();
 }
 
 function applyTheme(themeName) {
@@ -2169,7 +2290,9 @@ const sampleData = {
     series: 'Mistborn',
     series_num: '1',
     narrator: 'Michael Kramer',
-    year: '2006'
+    year: '2006',
+    asin: 'B002V0QCYU',
+    ripper: 'H2OKing'
 };
 
 function toggleCustomNaming() {
@@ -2180,8 +2303,12 @@ function toggleCustomNaming() {
     }
 }
 
+// Issue #200: tag buttons insert into whichever template input was focused last
+let activeTemplateInputId = 'custom_naming_template';
+const sampleDataStandalone = Object.assign({}, sampleData, {series: '', series_num: ''});
+
 function insertTag(tag) {
-    const input = document.getElementById('custom_naming_template');
+    const input = document.getElementById(activeTemplateInputId) || document.getElementById('custom_naming_template');
     const start = input.selectionStart;
     input.value = input.value.substring(0, start) + tag + input.value.substring(input.selectionEnd);
     input.focus();
@@ -2190,20 +2317,32 @@ function insertTag(tag) {
 }
 
 function clearNamingTemplate() {
-    document.getElementById('custom_naming_template').value = '';
+    const input = document.getElementById(activeTemplateInputId) || document.getElementById('custom_naming_template');
+    input.value = '';
     updateNamingPreview();
 }
 
-function updateNamingPreview() {
-    let preview = document.getElementById('custom_naming_template').value || '{author}/{title}';
+function renderTemplatePreview(inputId, outputId, data, fallback) {
+    const input = document.getElementById(inputId);
+    const output = document.getElementById(outputId);
+    if (!input || !output) return;
+    let preview = input.value || fallback;
     // Issue #80: Handle .pad(N) modifier for series_num
     preview = preview.replace(/\{series_num\.pad\((\d+)\)\}/g, (match, width) => {
-        const num = parseInt(sampleData.series_num || '0');
+        if (!data.series_num) return '';
+        const num = parseInt(data.series_num);
         return String(num).padStart(parseInt(width), '0');
     });
-    Object.keys(sampleData).forEach(key => { preview = preview.replace(new RegExp(`\\{${key}\\}`, 'g'), sampleData[key] || ''); });
-    preview = preview.replace(/\(\s*\)/g, '').replace(/\/+/g, '/').replace(/\s{2,}/g, ' ').trim();
-    document.getElementById('preview-output').textContent = preview || '(empty)';
+    Object.keys(data).forEach(key => { preview = preview.replace(new RegExp(`\\{${key}\\}`, 'g'), data[key] || ''); });
+    preview = preview.replace(/\(\s*\)/g, '').replace(/\[\s*\]/g, '').replace(/\/+/g, '/').replace(/\s{2,}/g, ' ').trim();
+    output.textContent = preview || '(empty)';
+}
+
+function updateNamingPreview() {
+    renderTemplatePreview('custom_naming_template', 'preview-output', sampleData, '{author}/{title}');
+    // Standalone preview: empty standalone template falls back to the main template
+    const mainTemplate = document.getElementById('custom_naming_template').value || '{author}/{title}';
+    renderTemplatePreview('custom_naming_template_standalone', 'preview-output-standalone', sampleDataStandalone, mainTemplate);
 }
 
 // Logs
@@ -2465,7 +2604,10 @@ setInterval(refreshLogs, 10000);
 
 // Clear API key
 function clearApiKey(keyName) {
-    if (!confirm('Remove this API key? You will need to re-enter it to use this service.')) return;
+    const prompt = keyName === 'bookdb_api_key'
+        ? 'Remove this personal Skaldleita key? No-signup shared access will remain available.'
+        : 'Remove this API key? You will need to re-enter it to use this service.';
+    if (!confirm(prompt)) return;
 
     fetch('/api/clear_api_key', {
         method: 'POST',

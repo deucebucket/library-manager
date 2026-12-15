@@ -21,25 +21,16 @@ from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
 from library_manager.config import use_skaldleita_for_audio
+from library_manager.utils.audio import natural_sort_key
 from library_manager.database import insert_history_entry, get_series_language_override
+from library_manager.utils.skaldleita_identity import skaldleita_identity
 from library_manager.utils.path_safety import ISO_639_2_TO_1
+from library_manager.utils.title_language import detect_title_language as _detect_title_language
 from library_manager.utils.validation import (
     is_garbage_author_match, is_placeholder_author,
     is_valid_author_for_recommendation, is_valid_title_for_recommendation
 )
 from library_manager.worker import set_current_provider, set_api_latency, set_confidence
-
-# Language detection for multi-language naming
-def _detect_title_language(text):
-    """Detect language from title text."""
-    if not text or len(text) < 3:
-        return None
-    try:
-        from langdetect import detect, DetectorFactory
-        DetectorFactory.seed = 0
-        return detect(text)
-    except Exception:
-        return None
 
 
 def _normalize_language_code(language_code):
@@ -80,15 +71,38 @@ def _extract_book_id(result: Dict) -> Optional[str]:
     return None
 
 
+# Issue #347: Skaldleita's spoken-language detection is trusted outright only
+# when it comes with a probability at least this high.
+SKALDLEITA_LANGUAGE_TRUST = 0.80
+
+
+def _parse_confidence(value) -> Optional[float]:
+    """A probability in [0, 1], or None when missing or not a number (never 0)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if 0.0 <= value <= 1.0 else None
+
+
 def _resolve_metadata_language(
     audio_file: Optional[Path],
     title: Optional[str],
     config: Dict,
     detect_audio_language_fn=None,
     language_hint: Optional[str] = None,
-    series_name: Optional[str] = None
+    series_name: Optional[str] = None,
+    audio_language: Optional[str] = None,
+    audio_language_confidence=None,
 ):
-    """Resolve metadata language using an explicit hint, configured audio detection, or title fallback."""
+    """Resolve metadata language using an explicit hint, configured audio detection, or title fallback.
+
+    ``audio_language`` is a spoken-language detection made elsewhere (Skaldleita's
+    ``detected_language``) with its ``audio_language_confidence``. Issue #347:
+    a scored detection at or above SKALDLEITA_LANGUAGE_TRUST is used as-is. An
+    unscored one (Groq reports a language but no probability) or a low-scored
+    one is "detected, unscored": LM's own audio detection runs when enabled and
+    wins; the Skaldleita value is used when LM can't detect, ahead of a title guess.
+    """
     # Issue #281: A series language lock is a hard override - skip detection entirely
     if series_name:
         override = get_series_language_override(series_name)
@@ -102,6 +116,12 @@ def _resolve_metadata_language(
             logger.debug(f"Using provided language hint '{hinted}' for metadata language")
             return hinted
 
+    remote_language = _normalize_language_code(audio_language) if audio_language else None
+    remote_confidence = _parse_confidence(audio_language_confidence)
+    if remote_language and remote_confidence is not None and remote_confidence >= SKALDLEITA_LANGUAGE_TRUST:
+        logger.info(f"[LANG] Skaldleita heard '{remote_language}' (p={remote_confidence:.2f}) - using it")
+        return remote_language
+
     if audio_file and config.get('detect_language_from_audio') and detect_audio_language_fn:
         try:
             detection = detect_audio_language_fn(str(audio_file), config)
@@ -112,14 +132,46 @@ def _resolve_metadata_language(
             audio_language = _normalize_language_code(detection['language'])
             if audio_language:
                 logger.debug(f"Audio language detected as '{audio_language}' from '{audio_file.name}'")
+                if remote_language and remote_language != audio_language:
+                    logger.info(f"[LANG] Skaldleita heard '{remote_language}' (unscored), local detection "
+                                f"'{audio_language}' - using local")
                 return audio_language
 
+    if remote_language:
+        # A real spoken-language detection beats a guess from the title text.
+        logger.info(f"[LANG] Using Skaldleita's spoken language '{remote_language}' (unscored or low score)")
+        return remote_language
+
     if title:
-        return _detect_title_language(title)
+        return _detect_title_language(title, (config or {}).get('preferred_language', 'en'))
 
     return None
 
 logger = logging.getLogger(__name__)
+
+
+INTRO_EXT_PRIORITY = ['.m4b', '.mp3', '.m4a', '.flac', '.ogg']
+
+
+def pick_intro_audio_file(book_path) -> Optional[Path]:
+    """Return the audio file that holds the book's opening (the narrator's intro).
+
+    Issue #350: this used Path.glob()[0], which is directory order (effectively
+    random), so a multi-file book sent a random chapter to identification.
+    Now: the preferred extension first (a single .m4b beats loose .mp3 samples),
+    then the natural-sorted first name ("Part 2" before "Part 10"). Extensions
+    match in any case (".Mp3" exists in real libraries). Returns None for a
+    file path or a folder without audio.
+    """
+    try:
+        candidates = [p for p in Path(book_path).iterdir()
+                      if p.is_file() and p.suffix.lower() in INTRO_EXT_PRIORITY]
+    except (NotADirectoryError, FileNotFoundError, PermissionError):
+        return None
+    if not candidates:
+        return None
+    return min(candidates, key=lambda p: (INTRO_EXT_PRIORITY.index(p.suffix.lower()),
+                                          natural_sort_key(p)))
 
 # Voice ID integration - lazy imported to avoid startup penalty
 _voice_id_available = None
@@ -176,7 +228,8 @@ def _store_voice_and_identify_narrator(
             identified_narrator = identify_narrator_by_voice(
                 str(audio_path),
                 threshold=0.6,
-                api_key=api_key
+                api_key=api_key,
+                bookdb_url=config.get('bookdb_url'),
             )
             if identified_narrator:
                 logger.info(f"[VOICE] Identified narrator by voice: {identified_narrator}")
@@ -190,7 +243,8 @@ def _store_voice_and_identify_narrator(
         stored = store_voice_after_identification(
             str(audio_path),
             store_result,
-            api_key=api_key
+            api_key=api_key,
+            bookdb_url=config.get('bookdb_url'),
         )
 
         if stored:
@@ -201,6 +255,16 @@ def _store_voice_and_identify_narrator(
     except Exception as e:
         logger.warning(f"[VOICE] Voice ID error (non-fatal): {e}")
         return None
+
+
+# Words that appear in folder names without saying which book it is.
+_NO_IDENTITY_PATH_WORDS = {
+    'unknown', 'none', 'null', 'audiobook', 'audiobooks', 'audio', 'book', 'books',
+    'unabridged', 'abridged', 'various', 'author', 'authors', 'title', 'untitled',
+    'part', 'disc', 'chapter', 'track', 'tracks', 'new', 'unsorted', 'misc',
+    'download', 'downloads', 'torrent', 'torrents', 'complete', 'completed', 'collection',
+    'ripped', 'library', 'media', 'files', 'folder', 'temp', 'incoming', 'sorted', 'audiobookbay',
+}
 
 
 def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: str) -> Dict:
@@ -220,8 +284,11 @@ def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: 
     ai_author = (result.get('author') or '').lower()
     ai_title = (result.get('title') or '').lower()
 
-    # Extract path components for comparison
-    path_parts = book_path.lower() if book_path else folder_hint.lower()
+    # Issue #317: Only the book's own folder/file name and the folder hint are
+    # evidence. The rest of an absolute path (library root, mount points) is not
+    # about this book, and words from it made hash-named folders like
+    # "Unknown/a7f3k2" veto correct Skaldleita database matches.
+    path_parts = Path(book_path).name.lower() if book_path else ''
     hint_parts = folder_hint.lower()
 
     # Clean up - remove common noise
@@ -236,14 +303,19 @@ def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: 
     ai_author_words = clean_text(ai_author)
     ai_title_words = clean_text(ai_title)
 
-    # Check if ANY significant word from AI matches path/hint
+    # Check if ANY significant word from AI matches path/hint. Placeholders
+    # ("Unknown", a None author) and tokens with digits (hashes, years,
+    # part numbers) carry no identity, so they can't contradict an answer.
     significant_ai_words = {w for w in (ai_author_words | ai_title_words) if len(w) > 3}
-    path_hint_words = {w for w in (path_words | hint_words) if len(w) > 3}
+    path_hint_words = {w for w in (path_words | hint_words)
+                       if len(w) > 3 and w not in _NO_IDENTITY_PATH_WORDS and not any(ch.isdigit() for ch in w)}
 
     overlap = significant_ai_words & path_hint_words
 
     # If no overlap at all and we have significant words from both, this is suspicious
-    if len(significant_ai_words) >= 2 and len(path_hint_words) >= 2 and not overlap:
+    # One distinctive word is enough to contradict an answer ("Unknown - Dune" vs
+    # Mistborn): placeholders and junk are already filtered out above (#326 review).
+    if len(significant_ai_words) >= 2 and path_hint_words and not overlap:
         logger.warning(f"[SANITY CHECK] AI result has NO overlap with path info!")
         logger.warning(f"  AI: {result.get('author')} - {result.get('title')}")
         logger.warning(f"  Path hint: {folder_hint}")
@@ -478,13 +550,7 @@ def process_layer_1_audio(
                 "Identifying via audio intro..."
             )
 
-        # Find first audio file
-        audio_file = None
-        for ext in ['.m4b', '.mp3', '.m4a', '.flac', '.ogg']:
-            files = list(Path(book_path).glob(f'*{ext}'))
-            if files:
-                audio_file = files[0]
-                break
+        audio_file = pick_intro_audio_file(book_path)
 
         if not audio_file:
             # No audio file - this is likely an ebook. Try to identify from filename + Skaldleita
@@ -516,6 +582,7 @@ def process_layer_1_audio(
                     }
                     if ebook_book_id:
                         profile['book_id'] = ebook_book_id
+                    profile.update(skaldleita_identity(ebook_result))
                     if ebook_result.get('series'):
                         profile['series'] = {'value': ebook_result['series'], 'source': source, 'confidence': 70}
                     if ebook_result.get('series_num'):
@@ -617,7 +684,7 @@ def process_layer_1_audio(
             processed += 1
             continue
 
-        # === TRY SKALDLEITA API FIRST (GPU Whisper + 50M book database) ===
+        # === TRY SKALDLEITA API FIRST (GPU Whisper + live metadata index) ===
         # This avoids Gemini rate limits and is faster
         result = None
         transcript = None
@@ -673,6 +740,7 @@ def process_layer_1_audio(
                         'sl_source': sl_source,
                         'requeue_suggested': True
                     }
+                    result.update(skaldleita_identity(bookdb_result))
                     # Issue #127: Complete truncated SL results using path info
                     result = _complete_result_from_path(result, folder_hint, book_path)
                     # Continue processing - let the normal flow create pending_fix
@@ -825,6 +893,7 @@ def process_layer_1_audio(
                 }
                 if result_book_id:
                     profile['book_id'] = result_book_id
+                profile.update(skaldleita_identity(result))
                 if narrator:
                     profile['narrator'] = {'value': narrator, 'source': profile_source, 'confidence': 80}
                 if series:
@@ -880,8 +949,12 @@ def process_layer_1_audio(
                         title,
                         audio_config,
                         detect_audio_language_fn=detect_audio_language,
-                        language_hint=result.get('detected_language') or result.get('language'),
-                        series_name=series
+                        # Issue #347: Skaldleita's detected_language is spoken-language
+                        # evidence with its own trust rule; other results keep the hint.
+                        language_hint=None if result.get('detected_language') else result.get('language'),
+                        series_name=series,
+                        audio_language=result.get('detected_language'),
+                        audio_language_confidence=result.get('language_confidence'),
                     )
                     if lang_code:
                         profile['detected_language'] = lang_code
@@ -949,6 +1022,21 @@ def process_layer_1_audio(
 
                 conn = get_db()
                 c = conn.cursor()
+                c.execute('SELECT profile FROM books WHERE id = ?', (row['book_id'],))
+                stored = c.fetchone()
+                try:
+                    profile = json.loads(stored['profile'] or '{}') if stored else {}
+                except (ValueError, TypeError):
+                    profile = {}
+                if not isinstance(profile, dict):
+                    profile = {}
+                profile.pop('skaldleita_book_id', None)
+                profile.pop('skaldleita_source_url', None)
+                profile.update(skaldleita_identity(result))
+                if result_book_id and not _extract_book_id(profile):
+                    profile['book_id'] = result_book_id
+                c.execute('UPDATE books SET profile = ? WHERE id = ?',
+                          (json.dumps(profile), row['book_id']))
                 c.execute('UPDATE books SET status = ?, verification_layer = 3, confidence = ? WHERE id = ?',
                          ('verified', audio_confidence, row['book_id']))
                 c.execute('DELETE FROM queue WHERE id = ?', (row['queue_id'],))

@@ -1,10 +1,10 @@
 # Configuration
 
-All settings are configured through the web UI at **Settings**.
+All settings are configured through the web UI at **Settings**. The current UI groups options into **Library**, **Engine**, **Pipeline**, and **Integrations** tabs.
 
 ## Settings Tabs
 
-### General Tab
+### Library tab
 
 | Setting | Default | Description |
 |---------|---------|-------------|
@@ -16,8 +16,12 @@ All settings are configured through the web UI at **Settings**.
 | Ebook Management | `false` | Organize ebooks alongside audiobooks |
 | Metadata Embedding | `false` | Write tags into audio files on fix |
 | Scan Interval | `6 hours` | How often to auto-scan |
+| Verified Pre-sort | `false` | Plan watch-folder splits, multipart folder merges, and redundant-folder flattening before ingestion |
+| Pre-sort Auto-apply | `false` | Apply only fully assigned high-confidence plans without review |
+| Pre-sort Fingerprints | `true` | Use Skaldleita fingerprints to resolve ambiguous multi-book bundles |
+| Pre-sort Settle Time | `300 seconds` | Require every source in a plan to remain unchanged before planning |
 
-### AI Setup Tab
+### Engine tab
 
 | Setting | Description |
 |---------|-------------|
@@ -28,13 +32,53 @@ All settings are configured through the web UI at **Settings**.
 
 Library Manager continues to use Skaldleita for hosted metadata and audio identification. A self-hosted AI endpoint is an optional fallback for text verification and for parsing transcripts that Skaldleita or local Whisper produced.
 
+### Skaldleita access
+
+No signup is required for the default hosted service. If `bookdb_api_key` is empty,
+Library Manager selects its bundled shared key before each request; that tier allows
+300 requests/hour per source IP. A configured personal key is preferred, allows 300
+requests/hour per key, and is never retried with the shared key after a rejection. Audio
+identification additionally allows 10 uploads/minute per source IP and 100 GPU jobs/hour
+per authenticated caller. Every protected Skaldleita route receives signed client/version
+headers, including metadata search, ISBN, fingerprint, narrator, voice, community
+contribution, and audio identification.
+
+The hosted service requires Library Manager `0.9.0-beta.168` or newer. Beta.168 is the
+first Docker/Unraid release that signs the real application version from its `python
+app.py` entrypoint; older containers report an invalid version and are intentionally
+denied with upgrade guidance.
+
+![Optional personal key and no-signup shared access](images/skaldleita-shared-access-settings.png)
+
+Authentication responses are intentionally fail-closed: `401` and `403` stop the current
+task and suppress further protected metadata/audio workflow traffic until Library
+Manager restarts or the user explicitly replaces/removes the personal credential.
+Settings key validation reports a rejection without arming that workflow denial state.
+`429` is temporary and uses the server's `Retry-After` guidance. Server-side client
+blocks and minimum-version checks happen before key authorization, so an old or
+quarantined instance cannot bypass its denial by switching between personal and shared
+keys.
+
+Self-hosted compatible deployments can set `bookdb_url` in `config.json`; the default is
+`https://bookdb.deucebucket.com`.
+
+When Skaldleita supplies its dedicated `skaldleita_book_id`, development builds
+retain it in the book profile separately from the existing ASIN/ISBN `book_id`.
+The accompanying `skaldleita_source_url` identifies the configured server; numeric
+IDs from different servers must not be treated as the same book. Older profiles
+without this explicit provenance remain unmapped. The corrections
+client (#205) uses this identity for its opt-in review workflow. Receiving and
+automatic application are disabled by default; enabling them requires a compatible
+deployed corrections feed. See [Metadata corrections](#metadata-corrections-opt-in)
+for matching limits, review, and checkpoint behavior.
+
 ### Self-Hosted AI
 
 Ollama model IDs are loaded from its `/api/tags` endpoint. Other local servers use the OpenAI-compatible `/v1/models` and `/v1/chat/completions` endpoints. When a server returns one model, Library Manager selects it automatically; when it returns several, choose from the live list.
 
 For Docker installs, the API base URL must be reachable from inside the Library Manager container. `localhost` refers to the container itself.
 
-### Advanced Tab
+### Pipeline and Integrations tabs
 
 - Danger Zone (reset database, clear history)
 - Bug report generator
@@ -46,6 +90,8 @@ For Docker installs, the API base URL must be reachable from inside the Library 
 |--------|---------|
 | `author/title` | `Brandon Sanderson/Mistborn/` |
 | `author - title` | `Brandon Sanderson - Mistborn/` |
+
+Custom templates support `{author}`, `{author_first}`, `{author_last}`, `{author_lf}`, `{author_fl}`, `{title}`, `{series}`, `{series_num}`, `{series_num.pad(N)}`, `{narrator}`, `{year}`, `{edition}`, `{variant}`, `{language}`, `{lang_code}`, `{lang_flag}`, `{asin}`, and `{ripper}`. `{asin}` is emitted only for a validated Audible ASIN; `{ripper}` is emitted only when an enabled ripper/release tag matches the original name. Missing optional fields are cleaned up.
 
 ## Series Grouping
 
@@ -76,6 +122,8 @@ Notes:
 - Tags are only added to books whose language differs from your preferred language (except `top_folder`, which always applies).
 - Custom templates also support `{language}` (full name), `{lang_code}`, and `{lang_flag}` (flag emoji).
 - Three-letter codes from Skaldleita (`eng`, `ger`) are normalized to two-letter internally; the Code Format setting only controls output.
+
+**How a book's language is decided.** A series language override wins; next comes a language actually detected from the audio (your *Detect language from audio* setting or Skaldleita's audio detection); otherwise the matched metadata record's language or a guess from the title is used. The edition language attached to a Skaldleita *audio* match is not used, because one recording can match editions in several languages. Title guesses are evidence-gated: non-Latin scripts are accepted, and so is English when English is your preferred language, but any other Latin-script language (your preferred language included) needs a function word in the title (`Der Herr der Ringe` → German; `Alien: Covenant Origins` → unknown, not Dutch, even when Dutch is your preferred language) or, for languages LM has no word list for, a letter distinctive to that language (`Pán prstenů` → Czech; a generic accent as in `Pokémon` is not enough). *Keep original titles* doesn't depend on that label alone: an original title that langdetect leans toward your preferred language is kept over a suggestion that shares no words with it (a translation, e.g. `Tintenherz` → `Inkheart`), while a correction that shares words goes through. A book whose language stays unknown gets no language tag (with `top_folder` it stays at `Author/Title` outside the language folders) and isn't counted in the multi-language prompt; set a series override or edit the book's languages to place it.
 
 ### Series Language Overrides
 
@@ -128,13 +176,13 @@ When "Backup Tags" is enabled, original tags are saved to `.library-manager.tags
 
 ## Rate Limits
 
-| Provider | Free Tier |
-|----------|-----------|
-| Gemini | 14,400 calls/day |
-| OpenRouter | Varies by model |
-| Ollama / local compatible API | Self-hosted |
+| Provider | Limits |
+|----------|--------|
+| Gemini | Provider/account limit varies; check Google AI Studio |
+| OpenRouter | Provider/account/model terms vary |
+| Ollama / local compatible API | Determined by the self-hosted server |
 
-Library Manager defaults to 200 requests/hour and allows a configured range of 10-500 requests/hour. Provider-specific backoff and circuit breakers apply when a service returns rate-limit responses.
+Library Manager defaults to 200 requests/hour and clamps the Settings value to 10–500 requests/hour. Provider-specific backoff and circuit breakers apply when a service returns rate-limit responses.
 
 ## Config Files
 
@@ -144,3 +192,64 @@ Settings are stored in:
 - `library.db` - Database
 
 For Docker, these are stored in the `/data` volume.
+
+## Metadata corrections (opt-in)
+
+Under **Settings → Integrations**, `receive_corrections` opts into Skaldleita
+correction checks at startup and every 24 hours. It defaults to `false`.
+`auto_apply_corrections` is a separate opt-in, also `false` by default, and only
+has effect while receiving is enabled. A compatible deployed corrections feed
+is required; an older server reporting feature unavailable is not an empty feed.
+
+The dashboard links to the **Corrections** page when decisions await review.
+Use **Check now** for a bounded background check; authentication and quota
+cooldowns still apply. Review shows the reason, stored/proposed metadata,
+conflicts, and decision receipts. Status filters show total counts;
+**Older decisions** and **Newest decisions**
+navigate bounded 100-decision pages so older pending reviews remain reachable.
+Application changes the stored LM metadata
+only: it does not rename folders, move media, or write tags. Use ordinary
+organizer workflows separately for file changes. User locks, stale prior values,
+and conflicting matches are protected; identity replacements require explicit
+review. A missing or ambiguous canonical identity is not guessed from ASIN,
+Chromaprint, a transfer receipt, or the old mixed book-ID field.
+The initial client matches canonical numeric IDs only. Hash-only and opaque
+SL-ID-only targets remain unmatched and reviewable; re-identification can add
+canonical provenance to a legacy profile. Unsupported identity patches do not
+silently apply their other fields.
+
+Feed checkpoints advance only after durable page ingestion. Replayed immutable
+events are deduplicated. If the backend reports a reset, review retained
+decisions before confirming **Review feed restart**; this retains prior work
+and begins a separate local feed generation. A malformed request or temporary
+failure never silently clears the checkpoint. Metadata receipts are distinct
+from filesystem transfer/Undo receipts; this page does not provide file Undo.
+
+These screenshots show the beta.171 client with synthetic audiobooks
+and the pinned backend contract fixture, not a production corrections rollout.
+
+![Corrections opt-in settings](images/corrections-settings.png)
+![Corrections review list](images/corrections-review.png)
+![Older correction decisions remain reachable](images/corrections-pagination.png)
+![Pending status filter with total count](images/corrections-filtered-review.png)
+![Explicit identity correction review](images/corrections-identity-review.png)
+![Applied metadata receipt](images/corrections-receipt.png)
+![Conflicting correction remains blocked](images/corrections-conflict.png)
+
+## Transfer receipts (beta.161 develop)
+
+Apply-fix operations record a complete source inventory, destination handoff, and rollback inventory in SQLite. File entries include sizes, types, and SHA-256 hashes. The destination must match the source inventory before the database path/history/queue transaction commits. History shows a receipt badge and an inventory modal for operations with receipts; interrupted operations are verified on startup when recovery is possible. Receipts improve auditability but are not a substitute for filesystem or hardware backups.
+
+![History transfer receipts](images/transfer-receipts-history.png)
+![Committed transfer receipt](images/transfer-receipt-committed.png)
+![Rollback transfer receipt](images/transfer-receipt-rollback.png)
+
+## Verified pre-sort (beta.162 develop)
+
+Verified Pre-sort is under **Settings → Library → Watch Folder** and is opt-in. It operates on direct children of `watch_folder` before normal watch ingestion. Pending plans reserve their sources so the ordinary watcher cannot consume half of a proposed handoff; a multipart group waits until every sibling part is settled.
+
+`presort_auto_apply` is deliberately narrower than general auto-fix: it applies only high-confidence plans with every inventory item assigned. Medium-confidence bundles, shared companion files, symlinks, collisions, or incomplete fingerprint results always wait or remain blocked. The Pre-sort page shows the exact source/destination mapping and retained receipt.
+
+![Pre-sort review](images/presort-review.png)
+![Committed pre-sort receipt](images/presort-committed-receipt.png)
+![Rolled-back pre-sort receipt](images/presort-rollback-receipt.png)

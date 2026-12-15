@@ -2,6 +2,20 @@
 {% block title %}{{ _('Dashboard') }} - {{ _('Library Manager') }}{% endblock %}
 
 {% block content %}
+<div id="corrections-dashboard" class="alert alert-info d-none">
+    <strong id="corrections-pending-count">0</strong> metadata corrections available.
+    <a href="/corrections" class="alert-link">Review corrections</a>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    fetch('/api/corrections/summary').then(response => response.json()).then(data => {
+        if (data.pending > 0) {
+            document.getElementById('corrections-pending-count').textContent = data.pending;
+            document.getElementById('corrections-dashboard').classList.remove('d-none');
+        }
+    }).catch(() => {});
+});
+</script>
 <div class="row mb-4">
     <div class="col-md-3">
         <div class="card stat-card h-100" title="{{ _('All audiobook folders found in your library') }}">
@@ -50,6 +64,21 @@
         </a>
     </div>
 </div>
+
+{% if presort_pending is defined and presort_pending > 0 %}
+<div class="row mb-3">
+    <div class="col-12">
+        <div class="alert alert-warning py-2 mb-0 d-flex align-items-center" role="alert">
+            <i class="bi bi-diagram-3 me-2"></i>
+            <small>
+                <strong>{{ presort_pending }}</strong> verified pre-sort plan{{ '' if presort_pending == 1 else 's' }} waiting for review.
+                Watch ingestion is paused only for the affected source folders.
+                <a href="/presort" class="alert-link">Review handoffs</a>
+            </small>
+        </div>
+    </div>
+</div>
+{% endif %}
 
 {% if validation_failed_count is defined and validation_failed_count > 0 %}
 <div class="row mb-3">
@@ -557,9 +586,9 @@ function refreshDashboard() {
                                 <td><small class="text-muted">${time}</small></td>
                                 <td title="${escapeHtml(item.author)}" class="text-success">${escapeHtml(item.author)}</td>
                                 <td title="${escapeHtml(item.title)}" class="text-warning">${escapeHtml(item.title)}</td>
-                                <td title="${escapeHtml(item.narrator || '-')}" class="${narratorClass}">${narratorDisplay}</td>
+                                <td title="${escapeHtml(item.narrator || '-')}" class="${narratorClass}">${escapeHtml(narratorDisplay)}</td>
                                 <td title="${escapeHtml(seriesStr)}" class="${item.series ? 'text-info' : 'text-muted'}">${escapeHtml(seriesStr)}</td>
-                                <td class="${item.book_num ? 'text-warning' : 'text-muted'}">${bookNum}</td>
+                                <td class="${item.book_num ? 'text-warning' : 'text-muted'}">${escapeHtml(bookNum)}</td>
                                 <td><small>${item.status_display}</small></td>
                             </tr>
                         `;

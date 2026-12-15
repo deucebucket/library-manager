@@ -18,6 +18,9 @@ import tempfile
 import threading
 from pathlib import Path
 
+from library_manager.config import DATA_DIR
+from library_manager.utils.audio import build_limited_ffmpeg_command
+
 logger = logging.getLogger(__name__)
 
 # Model configuration
@@ -32,25 +35,62 @@ _model_load_attempted = False
 _onnx_available = None
 
 
+def _model_cache_dir():
+    """Where the model lives: LM_MODEL_CACHE, else DATA_DIR/models (#333).
+
+    DATA_DIR is the volume users already persist and size for LM, so the model
+    survives container recreates and stays off the root disk.
+    """
+    override = os.environ.get('LM_MODEL_CACHE')
+    return Path(override) if override else Path(DATA_DIR) / "models"
+
+
+def _legacy_model_path():
+    return Path.home() / ".cache" / "library-manager" / "models" / MODEL_FILENAME
+
+
+def _is_valid_model(path):
+    return path.exists() and path.stat().st_size > 1000000  # >1MB = valid
+
+
 def _get_model_path():
     """Get path to cached model file, downloading if needed."""
-    # Store in user's cache directory
-    cache_dir = Path.home() / ".cache" / "library-manager" / "models"
+    cache_dir = _model_cache_dir()
     cache_dir.mkdir(parents=True, exist_ok=True)
     model_path = cache_dir / MODEL_FILENAME
 
-    if model_path.exists() and model_path.stat().st_size > 1000000:  # >1MB = valid
+    if _is_valid_model(model_path):
         return model_path
 
-    # Download model
-    logger.info(f"[VOICE] Downloading WeSpeaker ONNX model (~{MODEL_SIZE_MB}MB)...")
+    # Older versions kept the model in ~/.cache; move it instead of re-downloading.
+    legacy_path = _legacy_model_path()
+    if legacy_path != model_path and _is_valid_model(legacy_path):
+        try:
+            import shutil
+            shutil.move(str(legacy_path), str(model_path))
+            logger.info(f"[VOICE] Moved cached model from {legacy_path} to {model_path}")
+            return model_path
+        except OSError as e:
+            logger.warning(f"[VOICE] Could not move legacy model from {legacy_path}: {e}")
+
+    # Download to a .part file and rename only once complete, so an interrupted
+    # download can never be mistaken for a valid model.
+    logger.info(f"[VOICE] Downloading WeSpeaker ONNX model (~{MODEL_SIZE_MB}MB) to {cache_dir}...")
+    partial_path = model_path.with_name(model_path.name + ".part")
     try:
         import urllib.request
-        urllib.request.urlretrieve(MODEL_URL, model_path)
+        urllib.request.urlretrieve(MODEL_URL, partial_path)
+        if not _is_valid_model(partial_path):
+            raise OSError(f"downloaded file is too small ({partial_path.stat().st_size} bytes)")
+        os.replace(partial_path, model_path)
         logger.info(f"[VOICE] Model downloaded to {model_path}")
         return model_path
     except Exception as e:
         logger.warning(f"[VOICE] Failed to download model: {e}")
+        try:
+            partial_path.unlink()
+        except OSError:
+            pass
         return None
 
 
@@ -122,15 +162,16 @@ def _compute_fbank(audio_path: str, num_mel_bins: int = 80, sample_rate: int = 1
         tmp_raw = tmp.name
 
     try:
-        cmd = [
-            'ffmpeg', '-y', '-i', audio_path,
+        cmd = build_limited_ffmpeg_command([
+            '-y', '-i', audio_path,
+            '-map', '0:a:0', '-vn', '-sn', '-dn',
             '-ar', str(sample_rate),
             '-ac', '1',
             '-f', 's16le',
             '-acodec', 'pcm_s16le',
             '-loglevel', 'error',
             tmp_raw
-        ]
+        ])
         result = subprocess.run(cmd, capture_output=True, timeout=30)
         if result.returncode != 0:
             return None
@@ -228,16 +269,17 @@ def extract_voice_embedding(audio_path: str, start_sec: int = 0, duration_sec: i
             tmp_wav = tmp.name
 
         try:
-            cmd = [
-                'ffmpeg', '-y', '-i', audio_path,
+            cmd = build_limited_ffmpeg_command([
+                '-y', '-i', audio_path,
                 '-ss', str(start_sec),
                 '-t', str(duration_sec),
+                '-map', '0:a:0', '-vn', '-sn', '-dn',
                 '-ar', '16000',
                 '-ac', '1',
                 '-f', 'wav',
                 '-loglevel', 'error',
                 tmp_wav
-            ]
+            ])
 
             result = subprocess.run(cmd, capture_output=True, timeout=30)
             if result.returncode != 0:

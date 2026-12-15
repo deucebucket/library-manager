@@ -175,6 +175,61 @@ def is_garbage_match(original_title, suggested_title, threshold=0.3):
     return False
 
 
+# Issue #291: Third-party summary/derivative publishers ("summary mills").
+# Candidates from these are almost never the primary audiobook the user has.
+SUMMARY_MILL_AUTHORS = {
+    'irb media', 'start publishing notes', 'start publishing llc',
+    'instaread', 'instaread summaries', 'trivion books', 'summareads',
+    'summareads media', 'zip reads', 'readtrepreneur publishing',
+    'executive book summaries', 'getabstract', 'book analysis',
+    'concise reading', 'quickreads', 'quick reads',
+}
+
+# Title phrases that mark a derivative summary/study-aid edition.
+SUMMARY_TITLE_PATTERNS = [
+    r'\bsummary\b',
+    r'\bsummarized\b',
+    r'\bstudy\s+guide\b',
+    r'\banalysis\s+of\b',
+    r'\bkey\s+takeaways\b',
+    r'\bchapter\s+by\s+chapter\b',
+]
+
+
+def is_summary_match(original_title, candidate_title, candidate_author=None):
+    """
+    Check if a candidate is a third-party summary/derivative of the real book
+    (Issue #291). Returns True if the candidate should be rejected/penalized.
+
+    Examples that should be rejected (querying "Atomic Habits"):
+    - "Summary of Atomic Habits" by "IRB Media"
+    - "Summary: Atomic Habits: An Easy & Proven Way..." by "Start Publishing Notes"
+
+    Returns False (allow) if the user's own title explicitly says "summary" -
+    some users genuinely own summary audiobooks and search for them by name.
+    """
+    if not candidate_title and not candidate_author:
+        return False
+
+    orig = (original_title or '').lower()
+    # If the source material itself is a summary, matching one is correct.
+    if any(re.search(p, orig) for p in SUMMARY_TITLE_PATTERNS):
+        return False
+
+    cand_title = (candidate_title or '').lower()
+    cand_author = (candidate_author or '').lower().strip()
+
+    if any(re.search(p, cand_title) for p in SUMMARY_TITLE_PATTERNS):
+        logger.info(f"Summary/derivative match rejected: '{original_title}' -> '{candidate_title}'")
+        return True
+
+    if cand_author and cand_author in SUMMARY_MILL_AUTHORS:
+        logger.info(f"Summary-mill author rejected: '{candidate_author}' for '{candidate_title}'")
+        return True
+
+    return False
+
+
 def is_placeholder_author(name):
     """Check if an author name is a placeholder/system name that should be replaced."""
     if not name:
@@ -361,9 +416,84 @@ __all__ = [
     'is_unsearchable_query',
     'is_garbage_author_match',
     'is_garbage_match',
+    'is_summary_match',
+    'SUMMARY_MILL_AUTHORS',
+    'SUMMARY_TITLE_PATTERNS',
     'is_placeholder_author',
     'is_drastic_author_change',
     'is_valid_author_for_recommendation',
     'is_valid_title_for_recommendation',
     'looks_like_asin',
 ]
+
+
+# Issue #319: words that start the next sentence of an audiobook intro, never a
+# name ("Read by Kate Redding. Chapter One", "... Margolin For These with Love").
+_CREDIT_WORDS = (
+    'created', 'written', 'narrated', 'read', 'performed', 'presented', 'presents',
+    'produced', 'directed', 'adapted', 'translated', 'copyright', 'published',
+    'chapter', 'prologue', 'epilogue', 'part', 'book', 'unabridged', 'abridged',
+    'introduction', 'foreword',
+)
+# Narrator cut words only count when Capitalized: run-on transcripts capitalize
+# the next sentence ("Margolin For These"), while real credits use lowercase
+# joins ("Rob Inglis with Full Cast"). Words common in genuine credits
+# (The, From, Book, Part, Read) are left out entirely.
+_NARRATOR_BLEED_WORDS = {
+    'For', 'These', 'This', 'That', 'Welcome', 'With', 'Chapter', 'Prologue', 'Epilogue',
+    'Introduction', 'Foreword', 'Copyright', 'Published', 'Produced', 'Presented',
+    'Presents', 'Created', 'Written', 'Narrated', 'Performed', 'Directed', 'Adapted',
+    'Translated', 'Unabridged', 'Abridged',
+}
+# A trailing period on these is an abbreviation, not the end of a sentence.
+_NAME_ABBREVIATIONS = {'mr', 'mrs', 'ms', 'dr', 'st', 'jr', 'sr', 'prof', 'rev', 'capt',
+                       'col', 'gen', 'sgt', 'lt', 'mt', 'ft', 'esq'}
+_TRAILING_JOINERS = {'and', '&', 'with', ','}
+_TITLE_BLEED_RE = re.compile(r'\.\s+(?:' + '|'.join(_CREDIT_WORDS) + r')\b.*$', re.IGNORECASE)
+
+
+def strip_credit_bleed(value, field):
+    """Cut transcript text that ran past the end of a narrator or title.
+
+    Skaldleita parses these from spoken intros, and a missed sentence boundary
+    glues the next words on ("Perfect Shadow. Created", "Kate Redding T"). The
+    value becomes a folder name, so trim only text that cannot belong to it.
+    """
+    if not value or not isinstance(value, str):
+        return value
+    text = value.strip()
+
+    if field == 'title':
+        return _TITLE_BLEED_RE.sub('', text).strip() or text
+
+    if field != 'narrator':
+        return text
+
+    tokens = text.split()
+    kept = []
+    for index, token in enumerate(tokens):
+        word = token.strip('.,;:!?')
+        if index > 0:
+            if word in _NARRATOR_BLEED_WORDS:
+                break
+            # An ALL-CAPS word after a normally capitalized name is the next
+            # heading ("Kate Redding TALES Prologue"). Short ones are initials
+            # or acronyms ("RC Bray", "BBC Radio") and stay.
+            if len(word) >= 4 and word.isalpha() and word.isupper() and not all(t.isupper() for t in kept):
+                break
+        kept.append(token)
+        # "Scott Brick. Chapter One": a full word (not an initial like "R.C." or
+        # an abbreviation like "Dr." / "Jr.") ending a sentence before a new one.
+        nxt = tokens[index + 1] if index + 1 < len(tokens) else ''
+        if (token.endswith('.') and len(word) >= 3 and '.' not in word
+                and word.lower() not in _NAME_ABBREVIATIONS and nxt[:1].isupper()):
+            break
+    # A trailing bare capital is a clipped word ("Kate Redding T"), unless the
+    # name would be left with a single word ("Malcolm X").
+    if len(kept) > 2 and len(kept[-1]) == 1 and kept[-1].isupper():
+        kept.pop()
+    # A cut can strand a joiner ("Stephen Fry and").
+    while len(kept) > 1 and kept[-1].strip(',').lower() in _TRAILING_JOINERS | {''}:
+        kept.pop()
+    cleaned = ' '.join(kept).rstrip('.,;: ')
+    return cleaned or text

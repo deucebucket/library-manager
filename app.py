@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.157"
+APP_VERSION = "0.9.0-beta.192"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -39,6 +39,8 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 from flask import Flask, render_template, request, jsonify, redirect, url_for, send_file, session
+from library_manager.music.api import music_api_bp
+from library_manager.video.api import video_api_bp
 from flask_babel import Babel, gettext as _, lazy_gettext as _l
 from audio_tagging import embed_tags_for_path, build_metadata_for_embedding
 
@@ -68,12 +70,13 @@ from library_manager.utils import (
     # naming
     calculate_title_similarity, extract_series_from_title, clean_search_title,
     standardize_initials, clean_author_name, extract_author_title,
+    extract_ripper_tag,
     # validation
-    is_unsearchable_query, is_garbage_author_match, is_garbage_match, is_placeholder_author, is_drastic_author_change, looks_like_asin,
+    is_unsearchable_query, is_garbage_author_match, is_garbage_match, is_summary_match, is_placeholder_author, is_drastic_author_change, looks_like_asin,
     # audio
     AUDIO_EXTENSIONS, EBOOK_EXTENSIONS,
     get_first_audio_file, extract_audio_sample, extract_audio_sample_from_middle,
-    find_audio_files, find_ebook_files,
+    find_audio_files, find_ebook_files, build_limited_ffmpeg_command,
     # path_safety
     sanitize_path_component, build_new_path,
 )
@@ -82,8 +85,10 @@ from library_manager.providers import (
     handle_rate_limit_response,
     API_RATE_LIMITS, API_CIRCUIT_BREAKER,
     search_audnexus, lookup_audnexus_by_asin, search_openlibrary, search_google_books, search_hardcover,
-    BOOKDB_API_URL, BOOKDB_PUBLIC_KEY, get_signed_headers,
+    get_signed_headers, get_bookdb_headers, get_bookdb_url, handle_terminal_auth_response,
+    get_terminal_server_denial, clear_terminal_server_denial,
     search_bookdb as _search_bookdb_raw, identify_audio_with_bookdb,
+    identify_by_fingerprint,
     call_ollama as _call_ollama_raw, call_ollama_simple as _call_ollama_simple_raw,
     get_ollama_models, test_ollama_connection,
     call_openrouter, call_openrouter_simple, identify_book_from_transcript,
@@ -127,6 +132,32 @@ from library_manager.feedback import (
 )
 from library_manager.folder_triage import triage_folder, triage_book_path, should_use_path_hints, confidence_modifier
 from library_manager.file_validation import validate_audio_file, check_ffmpeg_available
+from library_manager.file_transactions import (
+    InventoryError,
+    build_file_inventory,
+    inventories_match,
+    inventory_digest,
+    load_inventory,
+    mark_undo_abandoned,
+    mark_undo_started,
+    record_undo_completion,
+    recover_interrupted_apply_fixes,
+    recover_interrupted_undos,
+    rollback_filesystem_move,
+    store_inventory,
+)
+from library_manager.presort import (
+    active_presort_source_roots,
+    apply_auto_presort_plans,
+    apply_presort_plan,
+    get_presort_receipt,
+    list_presort_plans,
+    presort_path_is_settled,
+    recover_interrupted_presort_operations,
+    reject_presort_plan,
+    scan_presort_plans,
+    undo_presort_operation,
+)
 from library_manager.hints import get_all_hints
 from library_manager.hooks import hooks_bp, run_hooks, build_hook_context
 from library_manager.plugins import plugins_bp
@@ -254,6 +285,7 @@ def contribute_to_community(title, author=None, narrator=None, series=None,
         return False
 
     try:
+        secrets = load_secrets()
         result = _contribute_to_bookdb_api(
             title=title,
             author=author,
@@ -261,7 +293,9 @@ def contribute_to_community(title, author=None, narrator=None, series=None,
             series=series,
             series_position=series_position,
             source=source,
-            confidence=confidence
+            confidence=confidence,
+            bookdb_url=config.get('bookdb_url'),
+            api_key=secrets.get('bookdb_api_key')
         )
         if result:
             logger.info(f"[COMMUNITY] Contributed: {author}/{title} (source: {source})")
@@ -292,7 +326,12 @@ def lookup_community_consensus(title, author=None):
         return None
 
     try:
-        consensus = _lookup_community_api(title, author)
+        config = load_config()
+        secrets = load_secrets()
+        consensus = _lookup_community_api(
+            title, author,
+            bookdb_url=config.get('bookdb_url'),
+            api_key=secrets.get('bookdb_api_key'))
         if consensus and consensus.get('found'):
             logger.debug(f"[COMMUNITY] Found consensus for {title}: {consensus.get('author')} ({consensus.get('confidence')})")
             return consensus
@@ -572,6 +611,9 @@ app = Flask(__name__)
 app.secret_key = 'library-manager-secret-key-2024'
 app.register_blueprint(hooks_bp)
 app.register_blueprint(plugins_bp)
+app.register_blueprint(music_api_bp)
+app.register_blueprint(video_api_bp)
+app.extensions["video_worker_status"] = lambda: is_worker_running()
 
 # ============== INTERNATIONALIZATION (i18n) ==============
 # Flask-Babel for UI translations - book metadata (author/title) is NOT translated
@@ -882,24 +924,21 @@ def send_error_report_email(reports: list, user_message: str = None) -> dict:
 
 # ============== LANGUAGE DETECTION ==============
 
-def detect_title_language(text):
+def detect_title_language(text, preferred_language=None):
     """
-    Detect the language of a title/text using langdetect.
-    Returns ISO 639-1 language code or 'en' as fallback.
-    """
-    if not text or len(text.strip()) < 3:
-        return 'en'  # Too short to detect
+    Detect the language of a title using langdetect, gated on evidence.
+    Returns an ISO 639-1 code, or None when the guess is unsupported.
+    Callers treat None as "unknown" (Issue #336): it used to be 'en', which
+    tagged evidence-less titles as English for non-English users.
 
-    try:
-        from langdetect import detect, DetectorFactory
-        # Make detection deterministic
-        DetectorFactory.seed = 0
-        detected = detect(text)
-        logger.debug(f"Detected language '{detected}' for text: {text}")
-        return detected
-    except Exception as e:
-        logger.debug(f"Language detection failed for '{text}': {e}")
-        return 'en'  # Default to English on failure
+    Issue #318: short Latin-script titles are confidently misdetected
+    ("Alien: Covenant Origins" -> nl), so a non-preferred language needs
+    function-word evidence; see library_manager.utils.title_language.
+    """
+    from library_manager.utils.title_language import detect_title_language as _gated_title_language
+    detected = _gated_title_language(text, preferred_language)
+    logger.debug(f"Detected language '{detected}' for text: {text}")
+    return detected
 
 
 def should_preserve_original_title(original_title, suggested_title, config):
@@ -922,21 +961,40 @@ def should_preserve_original_title(original_title, suggested_title, config):
         return False
 
     # Detect language of original title
-    original_lang = detect_title_language(original_title)
-    suggested_lang = detect_title_language(suggested_title)
-
     # Get user's preferred language
     preferred_lang = config.get('preferred_language', 'en')
 
+    original_lang = detect_title_language(original_title, preferred_lang)
+    suggested_lang = detect_title_language(suggested_title, preferred_lang)
+
+    # An unknown suggestion counts as English here, as it did before #336.
+    suggestion_english = suggested_lang in (None, 'en')
+
+    # Issue #336: titles in the user's own language often carry no evidence
+    # ("Die Verwandlung", "Tintenherz"), so their language is unknown. Keep such
+    # an original only when langdetect leans to the preferred language AND the
+    # suggestion looks like a translation (no words in common). A correction
+    # usually shares words with the original ("Alien Covenant Origins" ->
+    # "Alien: Covenant - Origins") and goes through.
+    if not original_lang:
+        from library_manager.utils.title_language import raw_title_language_guess, title_words
+        if (preferred_lang != 'en' and suggestion_english
+                and raw_title_language_guess(original_title) == preferred_lang
+                and not (title_words(original_title) & title_words(suggested_title))):
+            logger.info(f"Preserving original title '{original_title}' (likely {preferred_lang}) - "
+                        f"'{suggested_title}' looks like a translation")
+            return True
+        return False
+
     # If original is in user's preferred language but suggestion is in English,
     # preserve the original (user wants German, original is German, don't replace with English)
-    if original_lang == preferred_lang and suggested_lang == 'en' and preferred_lang != 'en':
+    if original_lang == preferred_lang and suggestion_english and preferred_lang != 'en':
         logger.info(f"Preserving original title '{original_title}' ({original_lang}) - user prefers {preferred_lang}")
         return True
 
     # If original is in a non-English language and suggestion is English,
     # preserve original if "preserve_original_titles" is enabled
-    if original_lang != 'en' and suggested_lang == 'en':
+    if original_lang != 'en' and suggestion_english:
         logger.info(f"Preserving foreign title '{original_title}' ({original_lang}) instead of English '{suggested_title}'")
         return True
 
@@ -999,6 +1057,40 @@ def _extract_book_id(result):
             value = str(value).strip()
             if value:
                 return value
+    return None
+
+
+def _parse_ripper_tags(config):
+    """Issue #295: parse the configured ripper/release tag list.
+
+    Stored as a comma- or newline-separated string in config.json.
+    """
+    raw = (config or {}).get('ripper_tags', '') or ''
+    return [t.strip() for t in re.split(r'[,\n]+', raw) if t.strip()]
+
+
+def _resolve_ripper_tag(old_path, profile, config):
+    """Issue #295: ripper tag from the persisted profile, falling back to
+    extracting it from the original folder name using the configured tag list.
+
+    Args:
+        old_path: Original book folder path (basename is inspected).
+        profile: Persisted profile (JSON string or dict), may be None.
+        config: App configuration dict.
+
+    Returns:
+        The ripper tag string, or None.
+    """
+    if profile:
+        try:
+            parsed = json.loads(profile) if isinstance(profile, str) else profile
+        except (json.JSONDecodeError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict) and parsed.get('ripper'):
+            return parsed['ripper']
+    if old_path:
+        _, ripper = extract_ripper_tag(Path(str(old_path)).name, _parse_ripper_tags(config))
+        return ripper
     return None
 
 
@@ -1253,12 +1345,16 @@ def lookup_book_metadata(messy_name, config, folder_path=None):
         logger.debug(f"Looking up metadata for: {clean_title}")
 
     def validate_result(result, original_title):
-        """Check if API result is a garbage match."""
+        """Check if API result is a garbage or summary/derivative match."""
         if not result:
             return None
         suggested_title = result.get('title', '')
         if is_garbage_match(original_title, suggested_title):
             logger.info(f"REJECTED garbage match: '{original_title}' -> '{suggested_title}'")
+            return None
+        # Issue #291: reject third-party summary/derivative editions
+        if is_summary_match(original_title, suggested_title, result.get('author')):
+            logger.info(f"REJECTED summary/derivative match: '{original_title}' -> '{suggested_title}'")
             return None
         return result
 
@@ -1267,9 +1363,14 @@ def lookup_book_metadata(messy_name, config, folder_path=None):
     audible_region = get_audible_region_for_language(preferred_lang)
 
     # 0. Try BookDB first (our private metadata service with fuzzy matching)
-    # Use user's key if configured, otherwise fall back to public key
-    bookdb_key = config.get('bookdb_api_key') or BOOKDB_PUBLIC_KEY
-    result = validate_result(search_bookdb(clean_title, author=author_hint, api_key=bookdb_key), clean_title)
+    # Credential selection happens once in the provider: a configured personal
+    # key is never retried with the shared public key after a denial.
+    result = validate_result(search_bookdb(
+        clean_title,
+        author=author_hint,
+        api_key=config.get('bookdb_api_key'),
+        bookdb_url=config.get('bookdb_url'),
+    ), clean_title)
     if result:
         return result
 
@@ -1317,7 +1418,9 @@ def gather_all_api_candidates(title, author=None, config=None):
     # Search each API and collect all results
     bookdb_url = config.get('bookdb_url') if config else None
     apis = [
-        ('BookDB', lambda t, a: search_bookdb(t, a, (config.get('bookdb_api_key') if config else None) or BOOKDB_PUBLIC_KEY, bookdb_url=bookdb_url)),
+        ('BookDB', lambda t, a: search_bookdb(
+            t, a, config.get('bookdb_api_key') if config else None,
+            bookdb_url=bookdb_url)),
         ('Audnexus', lambda t, a: search_audnexus(t, a, region=audible_region)),
         ('OpenLibrary', lambda t, a: search_openlibrary(t, a, lang=preferred_lang)),
         ('GoogleBooks', lambda t, a: search_google_books(t, a, config.get('google_books_api_key') if config else None, lang=preferred_lang)),
@@ -1336,6 +1439,9 @@ def gather_all_api_candidates(title, author=None, config=None):
                     logger.info(f"[LAYER 1] REJECTED garbage title from {api_name}: '{clean_title}' -> '{suggested_title}'")
                 elif author and is_garbage_author_match(author, suggested_author):
                     logger.info(f"[LAYER 1] REJECTED garbage author from {api_name}: '{author}' -> '{suggested_author}'")
+                elif is_summary_match(clean_title, suggested_title, suggested_author):
+                    # Issue #291: third-party summary/derivative edition
+                    logger.info(f"[LAYER 1] REJECTED summary/derivative from {api_name}: '{clean_title}' -> '{suggested_title}' ({suggested_author})")
                 else:
                     # Ensure source attribution for Book Profile system
                     result['source'] = api_name.lower()
@@ -1353,6 +1459,9 @@ def gather_all_api_candidates(title, author=None, config=None):
                         logger.debug(f"REJECTED garbage title from {api_name}: '{clean_title}' -> '{suggested_title}'")
                     elif is_garbage_author_match(author, suggested_author):
                         logger.debug(f"REJECTED garbage author from {api_name}: '{author}' -> '{suggested_author}'")
+                    elif is_summary_match(clean_title, suggested_title, suggested_author):
+                        # Issue #291: third-party summary/derivative edition
+                        logger.debug(f"REJECTED summary/derivative from {api_name}: '{clean_title}' -> '{suggested_title}' ({suggested_author})")
                     elif result_no_author.get('author') != (result.get('author') if result else None):
                         # Ensure source attribution for Book Profile system
                         result_no_author['source'] = api_name.lower()
@@ -1393,9 +1502,9 @@ def gather_all_api_candidates(title, author=None, config=None):
     if config and config.get('strict_language_matching', True) and preferred_lang != 'en':
         filtered_candidates = []
         for c in unique_candidates:
-            title_lang = detect_title_language(c.get('title', ''))
+            title_lang = detect_title_language(c.get('title', ''), preferred_lang)
             # Accept if language matches preference OR if detection is uncertain (short titles, mixed content)
-            if title_lang == preferred_lang or title_lang == 'en':
+            if title_lang in (None, preferred_lang, 'en'):
                 # Accept English as fallback since many databases only have English metadata
                 filtered_candidates.append(c)
             else:
@@ -1467,6 +1576,14 @@ The API sometimes returns COMPLETELY UNRELATED books that share one word. These 
 - "Mr. Murder" -> "Frankenstein" = WRONG (no title overlap at all!)
 - "Mortal Coils" -> "The Life and Letters of Thomas Huxley" = WRONG (completely different book)
 - "Expeditionary Force Book 14 - Match Game" -> "Doc Raymond - Match Game" = WRONG (DIFFERENT SERIES!)
+
+CRITICAL RULE - REJECT SUMMARY/DERIVATIVE BOOKS (Issue #291):
+Third-party "summary" editions are NEVER the correct match for a primary audiobook:
+- "Atomic Habits" -> "Summary of Atomic Habits" by "IRB Media" = WRONG (summary mill!)
+- "Atomic Habits" -> "Summary: Atomic Habits" by "Start Publishing Notes" = WRONG (summary mill!)
+- Any candidate with "Summary", "Study Guide", "Analysis of", or "Key Takeaways" in the title is WRONG
+  unless the original input itself explicitly says it is a summary.
+- Authors like "IRB Media", "Instaread", "Trivion Books", "Start Publishing" are summary mills, not real authors.
 
 If the proposed title shares LESS THAN HALF of its significant words with the original title, it is WRONG.
 If the original has SERIES INFO and the proposed book is from a DIFFERENT series, it is WRONG.
@@ -1963,13 +2080,15 @@ def call_audio_provider_chain(audio_file, config, mode='credits', duration=90):
     # ========== FINGERPRINT FAST PATH ==========
     # Try fingerprint lookup FIRST - instant if book is already known
     fingerprint_data = None
-    if config.get('enable_fingerprinting', True):  # Enabled by default
+    if config.get('enable_fingerprinting', True) and not get_terminal_server_denial():
         try:
             from library_manager.providers.fingerprint import try_fingerprint_identification, contribute_after_identification
             api_key = merged_config.get('bookdb_api_key')
 
             logger.info("[AUDIO CHAIN] Trying fingerprint lookup (fast path)...")
-            fingerprint_data = try_fingerprint_identification(audio_file, api_key=api_key, duration=120)
+            fingerprint_data = try_fingerprint_identification(
+                audio_file, api_key=api_key, duration=120,
+                bookdb_url=merged_config.get('bookdb_url'))
 
             if fingerprint_data and not fingerprint_data.get('_no_match'):
                 # Fingerprint matched! Use the result directly
@@ -2012,6 +2131,13 @@ def call_audio_provider_chain(audio_file, config, mode='credits', duration=90):
 
         try:
             if provider == 'bookdb':
+                denial = get_terminal_server_denial()
+                if denial:
+                    logger.warning("[AUDIO CHAIN] Skipping Skaldleita after terminal denial [%s]",
+                                   denial.get('code', 'invalid_client'))
+                    if not has_fallback:
+                        return None
+                    continue
                 # BookDB has GPU Whisper - best option
                 # Retry with backoff if connection fails (service might be restarting)
                 max_retries = 5 if not has_fallback else 2  # More retries if no fallback
@@ -2023,6 +2149,11 @@ def call_audio_provider_chain(audio_file, config, mode='credits', duration=90):
                         bookdb_url=merged_config.get('bookdb_url'),
                         api_key=merged_config.get('bookdb_api_key')
                     )
+                    denial = get_terminal_server_denial()
+                    if denial:
+                        logger.warning("[AUDIO CHAIN] Skaldleita denied this client [%s]; not retrying",
+                                       denial.get('code', 'invalid_client'))
+                        break
                     if result and result.get('title'):
                         logger.info(f"[AUDIO CHAIN] Success with bookdb: {result.get('author')} - {result.get('title')}")
                         # Contribute fingerprint - BookDB Whisper ID is different from fingerprint
@@ -2045,7 +2176,7 @@ def call_audio_provider_chain(audio_file, config, mode='credits', duration=90):
                     else:
                         break
 
-                if not has_fallback:
+                if not has_fallback and not get_terminal_server_denial():
                     # No fallback available, keep waiting for BookDB
                     logger.warning("[AUDIO CHAIN] BookDB failed and no fallback configured - will retry on next queue cycle")
                     return None  # Let the queue retry later
@@ -2153,7 +2284,8 @@ def _contribute_fingerprint_async(fingerprint_data, result, config):
                 'series': result.get('series', ''),
                 'series_position': result.get('series_position')
             },
-            api_key=api_key
+            api_key=api_key,
+            bookdb_url=config.get('bookdb_url'),
         )
 
         if success:
@@ -2194,7 +2326,9 @@ def _verify_and_correct_narrator(audio_file, result, config):
     try:
         from library_manager.providers.fingerprint import store_voice_after_identification
         api_key = config.get('bookdb_api_key')
-        store_voice_after_identification(audio_file, result, api_key=api_key)
+        store_voice_after_identification(
+            audio_file, result, api_key=api_key,
+            bookdb_url=config.get('bookdb_url'))
     except Exception as e:
         logger.debug(f"[VOICE] Storage error (non-fatal): {e}")
 
@@ -2205,7 +2339,9 @@ def _verify_and_correct_narrator(audio_file, result, config):
             from library_manager.providers.fingerprint import identify_narrator_by_voice
             api_key = config.get('bookdb_api_key')
 
-            identified = identify_narrator_by_voice(audio_file, threshold=0.6, api_key=api_key)
+            identified = identify_narrator_by_voice(
+                audio_file, threshold=0.6, api_key=api_key,
+                bookdb_url=config.get('bookdb_url'))
             if identified:
                 logger.info(f"[NARRATOR] Identified by voice: {identified}")
                 result['narrator'] = identified
@@ -2218,7 +2354,9 @@ def _verify_and_correct_narrator(audio_file, result, config):
         from library_manager.providers.fingerprint import verify_narrator, contribute_narrator, extract_voice_embedding
         api_key = config.get('bookdb_api_key')
 
-        verification = verify_narrator(audio_file, tagged_narrator, threshold=0.5, api_key=api_key)
+        verification = verify_narrator(
+            audio_file, tagged_narrator, threshold=0.5, api_key=api_key,
+            bookdb_url=config.get('bookdb_url'))
 
         if verification.get('recommendation') == 'correct':
             # Voice matches tagged narrator
@@ -2451,7 +2589,11 @@ def identify_ebook_from_filename(filename, folder_path, config):
     if config.get('enable_isbn_lookup', True) and folder_path:
         try:
             from library_manager.providers.isbn_lookup import identify_ebook_by_isbn
-            isbn_result = identify_ebook_by_isbn(folder_path)
+            isbn_result = identify_ebook_by_isbn(
+                folder_path,
+                api_key=config.get('bookdb_api_key'),
+                bookdb_url=config.get('bookdb_url'),
+            )
             if isbn_result:
                 logger.info(f"[EBOOK] ISBN lookup success: {isbn_result.get('author_name')} - {isbn_result.get('title')}")
                 return {
@@ -2514,35 +2656,25 @@ def identify_ebook_from_filename(filename, folder_path, config):
         search_query = f"{author} {title}" if author else title
         logger.debug(f"[EBOOK] Searching BookDB for: {search_query}")
 
-        api_key = config.get('bookdb_api_key') or BOOKDB_PUBLIC_KEY
-        headers = get_signed_headers() or {}
-        headers['X-API-Key'] = api_key
-
-        resp = requests.get(
-            f"{BOOKDB_API_URL}/search",
-            params={'q': search_query[:100]},  # Limit query length
-            headers=headers,
-            timeout=10
+        best = search_bookdb(
+            title,
+            author=author,
+            api_key=config.get('bookdb_api_key'),
+            bookdb_url=config.get('bookdb_url'),
         )
-
-        if resp.status_code == 200:
-            results = resp.json()
-            if results and len(results) > 0:
-                best = results[0]
-                # Check if it's a reasonable match
-                result_title = best.get('name', '')
-                result_author = best.get('author_name', '')
-
-                if result_title:
-                    logger.info(f"[EBOOK] BookDB found: {result_author} - {result_title}")
-                    return {
-                        'author': result_author or author,
-                        'title': result_title,
-                        'series': best.get('series_name'),
-                        'series_num': best.get('series_position'),
-                        'confidence': 'high' if result_author else 'medium',
-                        'source': 'bookdb'
-                    }
+        if best:
+            result_title = best.get('title') or best.get('name', '')
+            result_author = best.get('author') or best.get('author_name', '')
+            if result_title:
+                logger.info(f"[EBOOK] BookDB found: {result_author} - {result_title}")
+                return {
+                    'author': result_author or author,
+                    'title': result_title,
+                    'series': best.get('series') or best.get('series_name'),
+                    'series_num': best.get('series_num') or best.get('series_position'),
+                    'confidence': 'high' if result_author else 'medium',
+                    'source': 'bookdb'
+                }
     except Exception as e:
         logger.debug(f"[EBOOK] BookDB search error: {e}")
 
@@ -2969,6 +3101,39 @@ def find_orphan_audio_files(lib_path, config=None):
     return orphans
 
 
+# Issue #290: Orphan scan cache. find_orphan_audio_files() walks every author
+# dir on disk, which is painful on network drives when /api/library is polled.
+# Cache the result for 5 minutes; force a rescan when the user is actually
+# viewing the orphan tab or after an organize operation changes the disk state.
+_ORPHAN_CACHE = {'items': [], 'timestamp': 0.0}
+_ORPHAN_CACHE_TTL = 300  # seconds
+
+
+def get_cached_orphans(config, force_refresh=False):
+    """Return orphan audio files, scanning disk at most once per TTL.
+
+    Args:
+        config: App configuration dict.
+        force_refresh: Bypass the cache (e.g. viewing the orphan tab).
+    """
+    now = time.time()
+    if not force_refresh and (now - _ORPHAN_CACHE['timestamp']) < _ORPHAN_CACHE_TTL:
+        return list(_ORPHAN_CACHE['items'])
+
+    orphan_list = []
+    for lib_path in config.get('library_paths', []):
+        orphan_list.extend(find_orphan_audio_files(lib_path, config=config))
+
+    _ORPHAN_CACHE['items'] = orphan_list
+    _ORPHAN_CACHE['timestamp'] = now
+    return list(orphan_list)
+
+
+def invalidate_orphan_cache():
+    """Force the next get_cached_orphans() call to rescan (e.g. after organizing)."""
+    _ORPHAN_CACHE['timestamp'] = 0.0
+
+
 def organize_orphan_files(author_path, book_title, files, config=None):
     """Create a book folder and move orphan files into it, including companion files.
 
@@ -3289,7 +3454,7 @@ def group_loose_files(files):
 def search_bookdb_api(title, author=None, retry_count=0):
     """
     Search the Skaldleita API for a book.
-    Uses Qdrant vector search - fast even with 50M books.
+    Uses Qdrant vector search across Skaldleita's live metadata index.
     Returns dict with author, title, series if found.
     Filters garbage matches using title similarity.
     If author is provided, uses it to validate/preserve existing author.
@@ -3304,13 +3469,18 @@ def search_bookdb_api(title, author=None, retry_count=0):
         logger.debug(f"BookDB API: Skipping unsearchable query '{search_title}'")
         return None
 
+    if get_terminal_server_denial():
+        logger.debug("BookDB API: terminal denial active, skipping search")
+        return None
+
     rate_limit_wait('bookdb')  # 3.6s delay = max 1000/hr, never skips
 
-    # Build headers with auth (Skaldleita requires auth on all endpoints)
+    # Select one credential before the request. A rejected personal key is
+    # terminal and must never be retried with the shared public credential.
+    config = load_config()
     secrets = load_secrets()
-    api_key = secrets.get('bookdb_api_key') or BOOKDB_PUBLIC_KEY
-    headers = get_signed_headers() or {}
-    headers['X-API-Key'] = api_key
+    api_key = secrets.get('bookdb_api_key')
+    base_url = get_bookdb_url(config.get('bookdb_url'))
 
     try:
         # Use longer timeout for cold start (embedding model can take 45-60s to load)
@@ -3318,9 +3488,9 @@ def search_bookdb_api(title, author=None, retry_count=0):
         for attempt in range(2):
             try:
                 response = requests.get(
-                    f"{BOOKDB_API_URL}/search",
+                    f"{base_url}/search",
                     params={"q": search_title, "limit": 5},
-                    headers=headers,
+                    headers=get_bookdb_headers(api_key),
                     timeout=60 if attempt == 0 else 30
                 )
                 break
@@ -3329,6 +3499,9 @@ def search_bookdb_api(title, author=None, retry_count=0):
                     logger.debug(f"BookDB API timeout on first attempt, retrying...")
                     continue
                 raise
+
+        if handle_terminal_auth_response(response, 'SKALDLEITA SEARCH'):
+            return None
 
         # Handle rate limiting with exponential backoff
         if response.status_code == 429:
@@ -3349,6 +3522,11 @@ def search_bookdb_api(title, author=None, retry_count=0):
                     # Filter garbage matches - reject low similarity
                     if is_garbage_match(search_title, suggested_title):
                         logger.debug(f"BookDB API: Rejected garbage match '{search_title}' -> '{suggested_title}'")
+                        continue
+
+                    # Issue #291: reject third-party summary/derivative editions
+                    if is_summary_match(search_title, suggested_title, item.get('author_name')):
+                        logger.debug(f"BookDB API: Rejected summary/derivative '{search_title}' -> '{suggested_title}'")
                         continue
 
                     result_author = item.get('author_name', '')
@@ -3389,6 +3567,10 @@ def search_bookdb_api(title, author=None, retry_count=0):
 
                     # Filter garbage matches
                     if is_garbage_match(search_title, suggested_title):
+                        continue
+
+                    # Issue #291: reject third-party summary/derivative editions
+                    if is_summary_match(search_title, suggested_title, item.get('author_name')):
                         continue
 
                     result_author = item.get('author_name', '')
@@ -3710,9 +3892,9 @@ Only invent nothing. Return null rather than guess."""
             # Issue #81: Strict language matching - reject cross-language AI results
             preferred_lang = config.get('preferred_language', 'en') if config else 'en'
             if config and config.get('strict_language_matching', True) and preferred_lang != 'en':
-                result_lang = detect_title_language(ai_result.get('title', ''))
+                result_lang = detect_title_language(ai_result.get('title', ''), preferred_lang)
                 # Reject if result is clearly in a different non-English language
-                if result_lang not in (preferred_lang, 'en'):
+                if result_lang not in (None, preferred_lang, 'en'):
                     logger.warning(f"AI returned {result_lang} result, user prefers {preferred_lang}: {ai_result.get('title')}")
                     return {'author': None, 'title': None, 'confidence': 'none', 'reason': f'language_mismatch ({result_lang} vs {preferred_lang})'}
 
@@ -3761,12 +3943,13 @@ def transcribe_audio_clip(file_path, duration_seconds=30):
                 tmp_path = tmp.name
 
             # Extract 30 seconds starting at 60 seconds in (skip intro)
-            subprocess.run([
-                'ffmpeg', '-y', '-i', str(file_path),
+            subprocess.run(build_limited_ffmpeg_command([
+                '-y', '-i', str(file_path),
                 '-ss', '60', '-t', str(duration_seconds),
+                '-map', '0:a:0', '-vn', '-sn', '-dn',
                 '-acodec', 'libmp3lame', '-ar', '16000',
                 tmp_path
-            ], capture_output=True, timeout=30)
+            ]), capture_output=True, timeout=30)
 
             # Send to Whisper API
             with open(tmp_path, 'rb') as audio_file:
@@ -3936,7 +4119,7 @@ def handle_chaos_library(lib_path, config=None):
 
         # Level 2: Search by detected title/filename
         elif title:
-            # Try BookBucket API first (50M books, public endpoint, fast)
+            # Try the Skaldleita/BookDB API first (public endpoint, fast)
             search_progress.set_status(f"Searching BookDB for '{title[:30]}...'")
             api_result = search_bookdb_api(title)
             if api_result and api_result.get('author'):
@@ -4548,6 +4731,18 @@ def analyze_author(author):
 
     author_words = author.lower().split()
 
+    # Issue #322: a person's name never starts with "The". "The Witcher" as the
+    # author folder is a series or title one level too high. Corporate authors
+    # ("The Great Courses", "The Arbinger Institute") are real and left alone;
+    # "A"/"An" are skipped because they're also initials and given names ("An Lu").
+    corporate_author_words = {'institute', 'courses', 'company', 'society', 'foundation', 'group',
+                              'press', 'editors', 'staff', 'team', 'players', 'theatre', 'theater',
+                              'collective', 'project', 'university', 'college', 'school', 'council',
+                              'association', 'committee', 'museum', 'library', 'economist', 'times'}
+    if (len(author_words) >= 2 and author_words[0] == 'the'
+            and not corporate_author_words & set(author_words[1:])):
+        issues.append("author_starts_with_article")
+
     # Check if it structurally looks like a name
     name_patterns = [
         r'^[A-Z][a-z]+\s+[A-Z][a-z]+$',           # First Last (exact)
@@ -4682,6 +4877,15 @@ def analyze_title(title, author):
     # Brackets with numbers (catalog IDs)
     if re.search(r'\[\d{4,}\]', title):
         issues.append("catalog_id_in_title")
+
+    # Issue #322: edition words are metadata, not part of the title
+    if re.search(r'\b(un)?abridged\b', title, re.IGNORECASE):
+        issues.append("edition_words_in_title")
+
+    # Issue #322: an all-lowercase title is a hand-typed folder name, not a
+    # verified title. Scripts without case (CJK, Arabic, ...) never trip this.
+    if any(ch.islower() for ch in title) and not any(ch.isupper() for ch in title):
+        issues.append("title_all_lowercase")
 
     # Title looks like author name (just 2 capitalized words)
     title_words = title.split()
@@ -5901,11 +6105,15 @@ def check_rate_limit(config):
 # We transcribe that and use AI to parse it - THEN confirm with APIs.
 # ============================================================================
 
-def transcribe_audio_intro(file_path, duration_seconds=45):
+def transcribe_audio_intro(file_path, duration_seconds=45, language=None):
     """
     Transcribe the INTRO of an audiobook (first 45 seconds).
     This is where narrators typically announce: title, author, narrator.
     Using 45 seconds keeps file size small for Gemini API (<5MB).
+
+    ``language`` is an ISO 639-1 hint for a book whose language is known;
+    None lets Whisper detect the spoken language (Issue #344: forcing English
+    turned German/Dutch/... intros into phonetic gibberish).
 
     Returns: transcribed text or None
     """
@@ -5930,14 +6138,15 @@ def transcribe_audio_intro(file_path, duration_seconds=45):
 
             # Use -ss BEFORE -i for fast input seeking
             # Keep 22050Hz stereo for better quality than 16kHz mono
-            result = subprocess.run([
-                'ffmpeg', '-y',
+            result = subprocess.run(build_limited_ffmpeg_command([
+                '-y',
                 '-ss', '0',  # Fast seek to start
                 '-i', str(file_path),
                 '-t', str(duration_seconds),  # Extract only this duration
+                '-map', '0:a:0', '-vn', '-sn', '-dn',
                 '-acodec', 'libmp3lame', '-ar', '22050', '-ab', '128k',
                 tmp_path
-            ], capture_output=True, timeout=120)  # 120s for large m4b files with moov at end
+            ]), capture_output=True, timeout=120)  # 120s for large m4b files with moov at end
 
             if result.returncode == 0:
                 # Build initial prompt from folder hints to help with proper noun spelling
@@ -5970,7 +6179,7 @@ def transcribe_audio_intro(file_path, duration_seconds=45):
                 segments, info = whisper_model.transcribe(
                     tmp_path,
                     beam_size=5,
-                    language="en",  # Assume English for audiobooks
+                    language=language or None,  # Issue #344: detect unless known
                     initial_prompt=initial_prompt,
                     word_timestamps=False,  # Not needed, saves processing
                     vad_filter=True,  # Filter out silence/music for cleaner transcript
@@ -5984,7 +6193,12 @@ def transcribe_audio_intro(file_path, duration_seconds=45):
                 os.unlink(tmp_path)
 
                 if transcript and len(transcript) > 20:
-                    logger.info(f"[LAYER 1/AUDIO] Transcribed {len(transcript)} chars via whisper")
+                    spoken = getattr(info, 'language', None)
+                    spoken_p = getattr(info, 'language_probability', None)
+                    spoken_note = f", spoken language {spoken}" if spoken else ""
+                    if spoken and isinstance(spoken_p, (int, float)):
+                        spoken_note += f" (p={spoken_p:.2f})"
+                    logger.info(f"[LAYER 1/AUDIO] Transcribed {len(transcript)} chars via whisper{spoken_note}")
                     return transcript
 
             try:
@@ -6001,21 +6215,22 @@ def transcribe_audio_intro(file_path, duration_seconds=45):
                 tmp_path = tmp.name
 
             # Use -ss BEFORE -i for fast input seeking
-            subprocess.run([
-                'ffmpeg', '-y',
+            subprocess.run(build_limited_ffmpeg_command([
+                '-y',
                 '-ss', '0',
                 '-i', str(file_path),
                 '-t', str(duration_seconds),
+                '-map', '0:a:0', '-vn', '-sn', '-dn',
                 '-acodec', 'libmp3lame', '-ar', '16000', '-ac', '1',
                 tmp_path
-            ], capture_output=True, timeout=120)  # 120s for large m4b files
+            ]), capture_output=True, timeout=120)  # 120s for large m4b files
 
             with open(tmp_path, 'rb') as audio_file:
                 response = requests.post(
                     'https://api.openai.com/v1/audio/transcriptions',
                     headers={'Authorization': f'Bearer {openai_key}'},
                     files={'file': audio_file},
-                    data={'model': 'whisper-1'},
+                    data={'model': 'whisper-1', **({'language': language} if language else {})},
                     timeout=90
                 )
 
@@ -6037,14 +6252,15 @@ def transcribe_audio_intro(file_path, duration_seconds=45):
                 tmp_path = tmp.name
 
             # Use -ss BEFORE -i for fast input seeking
-            result = subprocess.run([
-                'ffmpeg', '-y',
+            result = subprocess.run(build_limited_ffmpeg_command([
+                '-y',
                 '-ss', '0',
                 '-i', str(file_path),
                 '-t', str(duration_seconds),
+                '-map', '0:a:0', '-vn', '-sn', '-dn',
                 '-acodec', 'libmp3lame', '-ar', '16000', '-ac', '1',
                 tmp_path
-            ], capture_output=True, timeout=120)  # 120s for large m4b files
+            ]), capture_output=True, timeout=120)  # 120s for large m4b files
 
             if result.returncode == 0 and os.path.exists(tmp_path):
                 # Read audio file and encode as base64
@@ -6279,6 +6495,15 @@ def process_layer_3_audio(config, limit=None, verification_layer=3):
 # process_layer_4_content moved to library_manager/pipeline/layer_content.py
 
 
+def _path_is_within(path, root):
+    """Return whether path resolves inside root."""
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def apply_fix(history_id):
     """Apply a pending fix from history."""
     conn = get_db()
@@ -6327,7 +6552,8 @@ def apply_fix(history_id):
     fix_lang = _extract_detected_language(book_row['profile']) if book_row else None
     fix_languages = _extract_languages(book_row['profile']) if book_row else []
     if not fix_lang and fix_title:
-        fix_lang = detect_title_language(fix_title)
+        fix_lang = detect_title_language(
+            fix_title, load_config().get('preferred_language', 'en'))
     audible_url = _build_audible_url(metadata_book_id, fix_lang)
 
     # Get new_path - compute from metadata if None
@@ -6344,6 +6570,20 @@ def apply_fix(history_id):
 
         # Build new path from fix metadata
         # Detect language for multi-language naming
+        # Issue #295: preserve ripper/release tag from profile or original folder
+        ripper_tag = _resolve_ripper_tag(str(old_path), book_row['profile'] if book_row else None, config)
+        if ripper_tag:
+            # Persist so the tag survives rescans and future renames
+            try:
+                _profile = json.loads(book_row['profile']) if book_row and book_row['profile'] else {}
+                if isinstance(_profile, dict) and _profile.get('ripper') != ripper_tag:
+                    _profile['ripper'] = ripper_tag
+                    c.execute('UPDATE books SET profile = ? WHERE id = ?',
+                              (json.dumps(_profile), book_id))
+                    conn.commit()
+            except (json.JSONDecodeError, TypeError) as e:
+                logger.debug(f"[APPLY FIX] Could not persist ripper tag: {e}")
+
         new_path = build_new_path(
             Path(library_paths[0]),
             fix['new_author'] or fix['old_author'],
@@ -6356,6 +6596,8 @@ def apply_fix(history_id):
             variant=fix['new_variant'] if fix['new_variant'] else None,
             language_code=fix_lang,
             languages=fix_languages or None,
+            asin=metadata_book_id,
+            ripper=ripper_tag,
             config=config
         )
         if not new_path:
@@ -6446,6 +6688,22 @@ def apply_fix(history_id):
         if current_book and current_book['path'] and Path(current_book['path']).exists():
             fallback_path = Path(current_book['path'])
             if fallback_path != old_path:
+                fallback_in_library = any(
+                    _path_is_within(fallback_path, lib) for lib in library_paths
+                )
+                fallback_in_watch = (
+                    is_watch_folder_item
+                    and bool(watch_folder)
+                    and _path_is_within(fallback_path, Path(watch_folder).resolve())
+                )
+                if not fallback_in_library and not fallback_in_watch:
+                    error_msg = f"SAFETY BLOCK: Fallback source is outside configured roots: {fallback_path}"
+                    logger.error(error_msg)
+                    c.execute('UPDATE history SET status = ?, error_message = ? WHERE id = ?',
+                              ('error', error_msg, history_id))
+                    conn.commit()
+                    conn.close()
+                    return False, error_msg
                 logger.warning(f"[APPLY FIX] old_path {old_path} missing, using current book path: {fallback_path}")
                 old_path = fallback_path
                 # Update history with the correct old_path for future reference
@@ -6460,145 +6718,296 @@ def apply_fix(history_id):
             conn.close()
             return False, error_msg
 
-    try:
-        import shutil
-
-        # Check if we're moving a file (ebook/loose file/single m4b) vs a folder
-        is_file_move = old_path.is_file()
-
-        # If moving a single file, ensure new_path includes the filename with extension
-        # (build_new_path returns a folder path, but for single files we need to include the filename)
-        if is_file_move:
-            # Check if new_path looks like a folder (no extension or doesn't match audio extension)
-            audio_extensions = {'.m4b', '.mp3', '.m4a', '.flac', '.ogg', '.opus', '.wma', '.aac'}
-            if new_path.suffix.lower() not in audio_extensions:
-                # new_path is a folder, we need to create folder and put file inside
-                file_dest = new_path / old_path.name
-                logger.info(f"Single file move: {old_path.name} -> {file_dest}")
-            else:
-                file_dest = new_path
-
-            if file_dest.exists():
-                error_msg = f"Destination file already exists: {file_dest.name}"
-                c.execute('UPDATE history SET status = ?, error_message = ? WHERE id = ?',
-                         ('error', error_msg, history_id))
-                conn.commit()
-                conn.close()
-                return False, error_msg
-
-            # Create destination folder and move file
-            file_dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(old_path), str(file_dest))
-            # Update new_path to the folder for embedding later
-            new_path = file_dest.parent
-        elif new_path.exists():
-            # Moving a folder - check if destination has files
-            existing_files = list(new_path.iterdir())
-            if existing_files:
-                # DON'T MERGE - this is likely a different narrator version
-                error_msg = "Destination folder already exists with files - possible different narrator version"
-                c.execute('UPDATE history SET status = ?, error_message = ? WHERE id = ?',
-                         ('error', error_msg, history_id))
-                conn.commit()
-                conn.close()
-                return False, error_msg
-            else:
-                # Destination is empty folder - safe to use it
-                shutil.move(str(old_path), str(new_path.parent / (new_path.name + "_temp")))
-                new_path.rmdir()
-                (new_path.parent / (new_path.name + "_temp")).rename(new_path)
-        else:
-            # Destination doesn't exist - create parent folders and move
-            new_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(old_path), str(new_path))
-
-        # Clean up empty parent
-        try:
-            if old_path.parent.exists() and not any(old_path.parent.iterdir()):
-                old_path.parent.rmdir()
-        except OSError:
-            pass
-
-        # Update book record
-        # Issue #49: For watch folder items, also update source_type to 'library' since it's now in the library
-        c.execute('''UPDATE books SET path = ?, current_author = ?, current_title = ?, status = ?, source_type = 'library'
-                     WHERE id = ?''',
-                 (str(new_path), fix['new_author'], fix['new_title'], 'fixed', fix['book_id']))
-
-        # Update history status
-        c.execute('UPDATE history SET status = ? WHERE id = ?', ('fixed', history_id))
-
-        # Issue #79: Remove from queue - this was missing, causing stuck queue items
-        c.execute('DELETE FROM queue WHERE book_id = ?', (fix['book_id'],))
-
-        # Embed metadata tags if enabled
-        embed_status = None
-        embed_error = None
-        if config.get('metadata_embedding_enabled', False):
-            try:
-                embed_metadata = build_metadata_for_embedding(
-                    author=fix['new_author'],
-                    title=fix['new_title'],
-                    series=fix['new_series'] if fix['new_series'] else None,
-                    series_num=fix['new_series_num'] if fix['new_series_num'] else None,
-                    narrator=fix['new_narrator'] if fix['new_narrator'] else None,
-                    year=fix['new_year'] if fix['new_year'] else None,
-                    edition=fix['new_edition'] if fix['new_edition'] else None,
-                    variant=fix['new_variant'] if fix['new_variant'] else None,
-                    book_id=metadata_book_id,
-                    audible_url=audible_url
-                )
-                embed_result = embed_tags_for_path(
-                    new_path,
-                    embed_metadata,
-                    create_backup=config.get('metadata_embedding_backup_sidecar', True),
-                    overwrite=config.get('metadata_embedding_overwrite_managed', True)
-                )
-                if embed_result['success']:
-                    embed_status = 'ok'
-                    logger.info(f"Embedded tags in {embed_result['files_processed']} files at {new_path}")
-                else:
-                    embed_status = 'error'
-                    embed_error = embed_result.get('error') or '; '.join(embed_result.get('errors', []))[:500]
-                    logger.warning(f"Tag embedding failed for {new_path}: {embed_error}")
-            except Exception as embed_e:
-                embed_status = 'error'
-                embed_error = str(embed_e)[:500]
-                logger.error(f"Tag embedding exception for {new_path}: {embed_e}")
-
-            # Update history with embed status
-            c.execute('UPDATE history SET embed_status = ?, embed_error = ? WHERE id = ?',
-                     (embed_status, embed_error, history_id))
-
-        conn.commit()
-        conn.close()
-
-        # Post-processing hooks (Issue #166)
-        try:
-            hook_context = build_hook_context(
-                book_id=book_id, history_id=history_id,
-                old_path=str(old_path), new_path=str(new_path),
-                old_author=fix['old_author'], old_title=fix['old_title'],
-                new_author=fix['new_author'], new_title=fix['new_title'],
-                new_narrator=fix['new_narrator'] if fix['new_narrator'] else '',
-                new_series=fix['new_series'] if fix['new_series'] else '',
-                new_series_num=fix['new_series_num'] if fix['new_series_num'] else '',
-                new_year=fix['new_year'] if fix['new_year'] else '',
-                media_type=source_type or 'audiobook',
-                event='fixed'
-            )
-            run_hooks(hook_context, config, get_db, load_secrets())
-        except Exception as hook_e:
-            logger.error(f"[POST-PROCESS] Hook orchestration error: {hook_e}")
-
-        return True, "Fix applied successfully"
-    except Exception as e:
-        error_msg = str(e)
+    protected_roots = list(library_paths)
+    if watch_folder:
+        protected_roots.append(Path(watch_folder).resolve())
+    watch_output_folder = config.get('watch_output_folder', '').strip()
+    if watch_output_folder:
+        protected_roots.append(Path(watch_output_folder).resolve())
+    if any(old_path.resolve() == root for root in protected_roots):
+        error_msg = f"SAFETY BLOCK: Refusing to move a configured root: {old_path}"
+        logger.error(error_msg)
         c.execute('UPDATE history SET status = ?, error_message = ? WHERE id = ?',
-                 ('error', error_msg, history_id))
+                  ('error', error_msg, history_id))
         conn.commit()
         conn.close()
         return False, error_msg
+
+    # Track the exact moved object. For a loose file, books.path intentionally
+    # becomes the containing book folder while move_destination is the file.
+    is_file_move = old_path.is_file()
+    audio_extensions = {'.m4b', '.mp3', '.m4a', '.flac', '.ogg', '.opus', '.wma', '.aac'}
+    if is_file_move and new_path.suffix.lower() not in audio_extensions:
+        move_destination = new_path / old_path.name
+        database_destination = new_path
+        logger.info(f"Single file move: {old_path.name} -> {move_destination}")
+    elif is_file_move:
+        move_destination = new_path
+        database_destination = new_path.parent
+    else:
+        move_destination = new_path
+        database_destination = new_path
+
+    rollback_roots = list(library_paths)
+    if watch_folder:
+        rollback_roots.append(Path(watch_folder).resolve())
+    if watch_output_folder:
+        rollback_roots.append(Path(watch_output_folder).resolve())
+
+    if move_destination.exists() and is_file_move:
+        error_msg = f"Destination file already exists: {move_destination.name}"
+        c.execute('UPDATE history SET status = ?, error_message = ? WHERE id = ?',
+                  ('error', error_msg, history_id))
+        conn.commit()
+        conn.close()
+        return False, error_msg
+
+    destination_existed_empty = False
+    if not is_file_move and move_destination.exists():
+        if not move_destination.is_dir() or any(move_destination.iterdir()):
+            error_msg = "Destination folder already exists with files - possible different narrator version"
+            c.execute('UPDATE history SET status = ?, error_message = ? WHERE id = ?',
+                      ('error', error_msg, history_id))
+            conn.commit()
+            conn.close()
+            return False, error_msg
+        destination_existed_empty = True
+
+    # Reject known database collisions before touching the filesystem. The
+    # compensating rollback below still protects against races and other DB
+    # failures after this preflight.
+    c.execute('SELECT id FROM books WHERE path = ? COLLATE NOCASE AND id != ?',
+              (str(database_destination), book_id))
+    conflicting_book = c.fetchone()
+    if conflicting_book:
+        error_msg = f"Destination path is already assigned to book {conflicting_book['id']}"
+        c.execute('UPDATE history SET status = ?, error_message = ? WHERE id = ?',
+                  ('error', error_msg, history_id))
+        conn.commit()
+        conn.close()
+        return False, error_msg
+
+    move_started = False
+    operation_id = None
+    receipt_persisted = False
+    source_inventory = None
+    source_digest = None
+    try:
+        # Build and persist a complete receipt before touching the filesystem.
+        # The source digest covers names, entry types, sizes, and SHA-256 hashes.
+        source_inventory = build_file_inventory(old_path, rollback_roots)
+        source_digest = inventory_digest(source_inventory)
+        c.execute('''INSERT INTO file_operations
+                     (history_id, book_id, operation_type, source_path,
+                      destination_path, database_destination, source_digest,
+                      status, destination_existed)
+                     VALUES (?, ?, 'apply_fix', ?, ?, ?, ?, 'prepared', ?)''',
+                  (history_id, book_id, str(old_path), str(move_destination),
+                   str(database_destination), source_digest,
+                   int(destination_existed_empty)))
+        operation_id = c.lastrowid
+        store_inventory(c, operation_id, 'source', source_inventory)
+
+        # Persist the exact move intent before the filesystem changes so startup
+        # recovery can safely reconcile an interrupted operation and its receipt.
+        c.execute('''UPDATE history
+                     SET old_path = ?, new_path = ?, move_destination = ?,
+                         move_destination_existed = ?, error_message = NULL
+                     WHERE id = ?''',
+                  (str(old_path), str(database_destination), str(move_destination),
+                   int(destination_existed_empty), history_id))
+        conn.commit()
+        receipt_persisted = True
+
+        c.execute("UPDATE file_operations SET status = 'moving', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                  (operation_id,))
+        conn.commit()
+
+        if destination_existed_empty:
+            move_destination.rmdir()
+        move_destination.parent.mkdir(parents=True, exist_ok=True)
+        move_started = True
+        shutil.move(str(old_path), str(move_destination))
+
+        # A handoff is not accepted until the complete destination inventory
+        # exactly matches the source receipt.
+        destination_inventory = build_file_inventory(move_destination, rollback_roots)
+        destination_digest = inventory_digest(destination_inventory)
+        destination_verified = inventories_match(source_inventory, destination_inventory)
+        store_inventory(c, operation_id, 'destination', destination_inventory,
+                        expected=source_inventory)
+        c.execute('''UPDATE file_operations
+                     SET destination_digest = ?, status = ?, error_message = ?,
+                         updated_at = CURRENT_TIMESTAMP,
+                         verified_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE verified_at END
+                     WHERE id = ?''',
+                  (destination_digest,
+                   'verified' if destination_verified else 'verification_failed',
+                   None if destination_verified else 'Destination inventory does not match source receipt',
+                   int(destination_verified), operation_id))
+        conn.commit()
+        if not destination_verified:
+            raise InventoryError("Destination inventory does not match source receipt")
+
+        # books, history, and queue are one critical transaction. Nothing that
+        # mutates audiobook contents runs until this commit succeeds.
+        c.execute('''UPDATE books SET path = ?, current_author = ?, current_title = ?, status = ?, source_type = 'library'
+                     WHERE id = ?''',
+                  (str(database_destination), fix['new_author'], fix['new_title'], 'fixed', book_id))
+        if c.rowcount != 1:
+            raise RuntimeError(f"Book {book_id} disappeared while applying fix")
+        c.execute('UPDATE history SET status = ?, error_message = NULL WHERE id = ?',
+                  ('fixed', history_id))
+        if c.rowcount != 1:
+            raise RuntimeError(f"History entry {history_id} disappeared while applying fix")
+        c.execute('DELETE FROM queue WHERE book_id = ?', (book_id,))
+        c.execute('''UPDATE file_operations
+                     SET status = 'committed', updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?''', (operation_id,))
+        if c.rowcount != 1:
+            raise RuntimeError(f"Transfer receipt {operation_id} disappeared while applying fix")
+        conn.commit()
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception as rollback_db_error:
+            logger.error(f"[APPLY FIX] Database rollback failed: {rollback_db_error}")
+
+        rollback_success = True
+        rollback_detail = "filesystem was not changed"
+        if move_started or (destination_existed_empty and not move_destination.exists()):
+            rollback_success, rollback_detail = rollback_filesystem_move(
+                old_path,
+                move_destination,
+                rollback_roots,
+                recreate_empty_destination=destination_existed_empty,
+            )
+
+        receipt_status = 'failed_before_move'
+        receipt_error = str(exc)
+        if rollback_success and source_inventory is not None:
+            try:
+                restored_inventory = build_file_inventory(old_path, rollback_roots)
+                restored_digest = inventory_digest(restored_inventory)
+                restored_verified = inventories_match(source_inventory, restored_inventory)
+                if receipt_persisted:
+                    store_inventory(c, operation_id, 'rollback', restored_inventory,
+                                    expected=source_inventory)
+                if restored_verified:
+                    receipt_status = 'rolled_back'
+                    rollback_detail = f"{rollback_detail}; original inventory verified"
+                else:
+                    rollback_success = False
+                    receipt_status = 'rollback_failed'
+                    rollback_detail = "rollback completed but original inventory verification failed"
+            except Exception as verify_error:
+                rollback_success = False
+                restored_digest = None
+                receipt_status = 'rollback_failed'
+                rollback_detail = f"rollback inventory could not be verified: {verify_error}"
+        else:
+            restored_digest = None
+            if move_started:
+                receipt_status = 'rollback_failed'
+
+        error_msg = f"Apply failed: {exc}. {rollback_detail}."
+        if not rollback_success:
+            error_msg += (
+                f" MANUAL RECOVERY REQUIRED: source={old_path}; "
+                f"destination={move_destination}"
+            )
+        logger.error(f"[APPLY FIX] {error_msg}")
+
+        try:
+            if receipt_persisted:
+                c.execute('''UPDATE file_operations
+                             SET rollback_digest = ?, status = ?, error_message = ?,
+                                 updated_at = CURRENT_TIMESTAMP
+                             WHERE id = ?''',
+                          (restored_digest, receipt_status, receipt_error, operation_id))
+            c.execute('UPDATE history SET status = ?, error_message = ? WHERE id = ?',
+                      ('error', error_msg, history_id))
+            conn.commit()
+        except Exception as status_error:
+            logger.error(f"[APPLY FIX] Could not record failure status: {status_error}")
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        conn.close()
+        return False, error_msg
+
+    # The path/database invariant is durable. Cleanup and metadata embedding are
+    # non-critical follow-up work and cannot trigger a filesystem rollback.
+    try:
+        if old_path.parent.exists() and not any(old_path.parent.iterdir()):
+            old_path.parent.rmdir()
+    except OSError:
+        pass
+
+    embed_status = None
+    embed_error = None
+    if config.get('metadata_embedding_enabled', False):
+        try:
+            embed_metadata = build_metadata_for_embedding(
+                author=fix['new_author'],
+                title=fix['new_title'],
+                series=fix['new_series'] if fix['new_series'] else None,
+                series_num=fix['new_series_num'] if fix['new_series_num'] else None,
+                narrator=fix['new_narrator'] if fix['new_narrator'] else None,
+                year=fix['new_year'] if fix['new_year'] else None,
+                edition=fix['new_edition'] if fix['new_edition'] else None,
+                variant=fix['new_variant'] if fix['new_variant'] else None,
+                book_id=metadata_book_id,
+                audible_url=audible_url
+            )
+            embed_result = embed_tags_for_path(
+                database_destination,
+                embed_metadata,
+                create_backup=config.get('metadata_embedding_backup_sidecar', True),
+                overwrite=config.get('metadata_embedding_overwrite_managed', True)
+            )
+            if embed_result['success']:
+                embed_status = 'ok'
+                logger.info(f"Embedded tags in {embed_result['files_processed']} files at {database_destination}")
+            else:
+                embed_status = 'error'
+                embed_error = embed_result.get('error') or '; '.join(embed_result.get('errors', []))[:500]
+                logger.warning(f"Tag embedding failed for {database_destination}: {embed_error}")
+        except Exception as embed_e:
+            embed_status = 'error'
+            embed_error = str(embed_e)[:500]
+            logger.error(f"Tag embedding exception for {database_destination}: {embed_e}")
+
+        try:
+            c.execute('UPDATE history SET embed_status = ?, embed_error = ? WHERE id = ?',
+                      (embed_status, embed_error, history_id))
+            conn.commit()
+        except Exception as status_error:
+            conn.rollback()
+            logger.error(f"[APPLY FIX] Could not record metadata embedding status: {status_error}")
+
+    conn.close()
+
+    # Post-processing hooks (Issue #166)
+    try:
+        hook_context = build_hook_context(
+            book_id=book_id, history_id=history_id,
+            old_path=str(old_path), new_path=str(database_destination),
+            old_author=fix['old_author'], old_title=fix['old_title'],
+            new_author=fix['new_author'], new_title=fix['new_title'],
+            new_narrator=fix['new_narrator'] if fix['new_narrator'] else '',
+            new_series=fix['new_series'] if fix['new_series'] else '',
+            new_series_num=fix['new_series_num'] if fix['new_series_num'] else '',
+            new_year=fix['new_year'] if fix['new_year'] else '',
+            media_type=source_type or 'audiobook',
+            event='fixed'
+        )
+        run_hooks(hook_context, config, get_db, load_secrets())
+    except Exception as hook_e:
+        logger.error(f"[POST-PROCESS] Hook orchestration error: {hook_e}")
+
+    return True, "Fix applied successfully"
 
 # ============== BACKGROUND WORKER ==============
 
@@ -6861,6 +7270,21 @@ def move_to_output_folder(source_path: str, output_folder: str, author: str, tit
         return False, None, str(e)
 
 
+def _scan_watch_presort(config):
+    """Plan watch-folder pre-sort work with optional Skaldleita fingerprints."""
+    identifier = None
+    if config.get('presort_use_fingerprints', True):
+        secrets = load_secrets()
+        api_key = secrets.get('bookdb_api_key') or None
+        bookdb_url = config.get('bookdb_url')
+
+        def identifier(audio_path):
+            return identify_by_fingerprint(
+                audio_path, api_key=api_key, bookdb_url=bookdb_url)
+
+    return scan_presort_plans(get_db, config, identify_audio=identifier)
+
+
 def process_watch_folder(config: dict) -> int:
     """
     Process items in the watch folder.
@@ -6887,7 +7311,36 @@ def process_watch_folder(config: dict) -> int:
 
     logger.info(f"=== WATCH FOLDER SCAN: {watch_folder} ===")
 
+    # Issues #292/#298: pre-sort is a separate, receipt-backed handoff before
+    # metadata lookup. Planning is read-only. Only explicitly enabled,
+    # high-confidence plans may auto-apply, and new outputs wait until the next
+    # watch cycle so the completed operation remains immediately undoable.
+    presort_deferred_paths = set()
+    if config.get('presort_enabled', False):
+        try:
+            scan_summary = _scan_watch_presort(config)
+            presort_deferred_paths.update(scan_summary.get('deferred_paths', []))
+            auto_summary = apply_auto_presort_plans(get_db, config)
+            if scan_summary['created']:
+                logger.info(f"Pre-sort: Created {scan_summary['created']} review plan(s)")
+            if auto_summary['applied']:
+                logger.info(f"Pre-sort: Applied {auto_summary['applied']} verified plan(s); deferring downstream ingestion to next cycle")
+                watch_folder_last_scan = time.time()
+                return 0
+            if auto_summary['errors']:
+                logger.warning(f"Pre-sort: {auto_summary['errors']} automatic plan(s) failed safely")
+        except Exception as exc:
+            logger.error(f"Pre-sort scan failed without changing watch files: {exc}", exc_info=True)
+
     items = get_watch_folder_items(watch_folder, min_age)
+    if config.get('presort_enabled', False) and items:
+        reserved = set(active_presort_source_roots(get_db))
+        reserved.update(presort_deferred_paths)
+        items = [
+            item for item in items
+            if str(Path(item).resolve()) not in reserved
+            and presort_path_is_settled(item, config)
+        ]
     if not items:
         logger.debug("Watch folder: No new items to process")
         return 0
@@ -7035,7 +7488,7 @@ def process_watch_folder(config: dict) -> int:
             if server_abort:
                 abort_msg = server_abort.get('message', 'Skaldleita requested task abort')
                 logger.warning(f"Watch folder: Aborting '{item.name}' per Skaldleita server notice")
-                watch_folder_mark_processed(item_path, 'aborted_by_server', abort_msg)
+                watch_folder_mark_processed(item_path, 'aborted_by_server', abort_msg, conn=conn)
                 continue
 
             # Issue #57: Verify drastic author changes before accepting
@@ -7090,7 +7543,7 @@ def process_watch_folder(config: dict) -> int:
 
             if success:
                 logger.info(f"Watch folder: Moved to {new_path}")
-                watch_folder_mark_processed(item_path, 'moved')
+                watch_folder_mark_processed(item_path, 'moved', conn=conn)
                 processed += 1
 
                 # Add to books table
@@ -7121,12 +7574,15 @@ def process_watch_folder(config: dict) -> int:
                     conn.commit()
                 except Exception as e:
                     # Issue #211: was logger.debug which hid the real exception.
+                    # Issue #215: roll back so a failed books insert doesn't leave
+                    # the worker connection's write transaction open.
                     logger.warning(f"Watch folder: Could not add to books table: {e}", exc_info=True)
+                    conn.rollback()
             else:
                 logger.error(f"Watch folder: Failed to move {item.name}: {error}")
                 # Issue #49: Track failed items in the database so user can see and fix them
                 # Issue #208: persist dedup so the retry loop dies across restarts too
-                watch_folder_mark_processed(item_path, 'move_failed', error)
+                watch_folder_mark_processed(item_path, 'move_failed', error, conn=conn)
                 try:
                     # Check if this item is already tracked
                     c.execute('SELECT id FROM books WHERE path = ?', (item_path,))
@@ -7147,10 +7603,18 @@ def process_watch_folder(config: dict) -> int:
                 except Exception as db_err:
                     # Issue #211: was logger.debug which hid the real exception; raise level
                     # so failures surface in normal operation instead of rotting silently.
+                    # Issue #215: roll back so the failed write doesn't keep the
+                    # worker connection's transaction open for later items.
                     logger.warning(f"Watch folder: Could not track failure in DB: {db_err}", exc_info=True)
+                    conn.rollback()
 
         except Exception as e:
             logger.error(f"Watch folder: Error processing {item_path}: {e}")
+            # Issue #215: never carry an open transaction into the next item
+            try:
+                conn.rollback()
+            except Exception:
+                pass
 
     conn.close()
     watch_folder_last_scan = time.time()
@@ -7191,6 +7655,29 @@ def inject_hints():
 
 # ============== ROUTES ==============
 
+_corrections_components = None
+_corrections_lock = threading.Lock()
+
+
+def get_corrections_components():
+    """Initialize local correction storage once, without starting a poller."""
+    global _corrections_components
+    with _corrections_lock:
+        if _corrections_components is None:
+            from library_manager.corrections.application import CorrectionsApplication
+            from library_manager.corrections.service import CorrectionsService
+            application = CorrectionsApplication(get_db, load_config)
+            service = CorrectionsService(get_db, load_config, load_secrets,
+                                         on_ingested=application.reconcile)
+            service.initialize()
+            application.initialize()
+            _corrections_components = service, application
+    return _corrections_components
+
+
+from library_manager.corrections.routes import register_corrections_routes
+register_corrections_routes(app, get_corrections_components, load_config)
+
 @app.route('/')
 def dashboard():
     """Main dashboard."""
@@ -7226,6 +7713,9 @@ def dashboard():
                  WHERE h.status = 'pending_fix' ''')
     pending_fixes = c.fetchone()['count']
 
+    c.execute("SELECT COUNT(*) as count FROM presort_plans WHERE status = 'pending'")
+    presort_pending = c.fetchone()['count']
+
     # Issue #110: Count validation failures
     c.execute("SELECT COUNT(*) as count FROM books WHERE validation_status = 'invalid'")
     validation_failed_count = c.fetchone()['count']
@@ -7256,6 +7746,7 @@ def dashboard():
                           fixed_count=fixed_count,
                           verified_count=verified_count,
                           pending_fixes=pending_fixes,
+                          presort_pending=presort_pending,
                           validation_failed_count=validation_failed_count,
                           triage_counts=triage_counts,
                           recent_history=recent_history,
@@ -7368,6 +7859,19 @@ def queue_page():
 
     return render_template('queue.html', queue_items=queue_items)
 
+
+@app.route('/presort')
+def presort_page():
+    """Review split, folder-merge, and flatten plans before ingestion."""
+    config = load_config()
+    plans = list_presort_plans(get_db)
+    counts = {
+        'pending': sum(plan['status'] == 'pending' for plan in plans),
+        'applied': sum(plan['status'] == 'applied' for plan in plans),
+        'errors': sum(plan['status'] == 'error' for plan in plans),
+    }
+    return render_template('presort.html', plans=plans, counts=counts, config=config)
+
 @app.route('/history')
 def history_page():
     """History of all fixes."""
@@ -7396,7 +7900,10 @@ def history_page():
     if status_filter == 'pending':
         c.execute("SELECT COUNT(*) as count FROM history WHERE status = 'pending_fix'")
         total = c.fetchone()['count']
-        c.execute('''SELECT h.*, b.user_locked FROM history h
+        c.execute('''SELECT h.*, b.user_locked,
+                            (SELECT fo.id FROM file_operations fo WHERE fo.history_id = h.id ORDER BY fo.id DESC LIMIT 1) AS operation_id,
+                            (SELECT fo.status FROM file_operations fo WHERE fo.history_id = h.id ORDER BY fo.id DESC LIMIT 1) AS receipt_status
+                     FROM history h
                      LEFT JOIN books b ON h.book_id = b.id
                      WHERE h.status = 'pending_fix'
                      ORDER BY h.fixed_at DESC
@@ -7404,7 +7911,10 @@ def history_page():
     elif status_filter == 'duplicate':
         c.execute("SELECT COUNT(*) as count FROM history WHERE status = 'duplicate'")
         total = c.fetchone()['count']
-        c.execute('''SELECT h.*, b.user_locked FROM history h
+        c.execute('''SELECT h.*, b.user_locked,
+                            (SELECT fo.id FROM file_operations fo WHERE fo.history_id = h.id ORDER BY fo.id DESC LIMIT 1) AS operation_id,
+                            (SELECT fo.status FROM file_operations fo WHERE fo.history_id = h.id ORDER BY fo.id DESC LIMIT 1) AS receipt_status
+                     FROM history h
                      LEFT JOIN books b ON h.book_id = b.id
                      WHERE h.status = 'duplicate'
                      ORDER BY h.fixed_at DESC
@@ -7412,7 +7922,10 @@ def history_page():
     elif status_filter == 'attention':
         c.execute("SELECT COUNT(*) as count FROM history WHERE status = 'needs_attention'")
         total = c.fetchone()['count']
-        c.execute('''SELECT h.*, b.user_locked FROM history h
+        c.execute('''SELECT h.*, b.user_locked,
+                            (SELECT fo.id FROM file_operations fo WHERE fo.history_id = h.id ORDER BY fo.id DESC LIMIT 1) AS operation_id,
+                            (SELECT fo.status FROM file_operations fo WHERE fo.history_id = h.id ORDER BY fo.id DESC LIMIT 1) AS receipt_status
+                     FROM history h
                      LEFT JOIN books b ON h.book_id = b.id
                      WHERE h.status = 'needs_attention'
                      ORDER BY h.fixed_at DESC
@@ -7420,7 +7933,10 @@ def history_page():
     elif status_filter == 'error':
         c.execute("SELECT COUNT(*) as count FROM history WHERE status = 'error'")
         total = c.fetchone()['count']
-        c.execute('''SELECT h.*, b.user_locked FROM history h
+        c.execute('''SELECT h.*, b.user_locked,
+                            (SELECT fo.id FROM file_operations fo WHERE fo.history_id = h.id ORDER BY fo.id DESC LIMIT 1) AS operation_id,
+                            (SELECT fo.status FROM file_operations fo WHERE fo.history_id = h.id ORDER BY fo.id DESC LIMIT 1) AS receipt_status
+                     FROM history h
                      LEFT JOIN books b ON h.book_id = b.id
                      WHERE h.status = 'error'
                      ORDER BY h.fixed_at DESC
@@ -7428,7 +7944,10 @@ def history_page():
     else:
         c.execute('SELECT COUNT(*) as count FROM history')
         total = c.fetchone()['count']
-        c.execute('''SELECT h.*, b.user_locked FROM history h
+        c.execute('''SELECT h.*, b.user_locked,
+                            (SELECT fo.id FROM file_operations fo WHERE fo.history_id = h.id ORDER BY fo.id DESC LIMIT 1) AS operation_id,
+                            (SELECT fo.status FROM file_operations fo WHERE fo.history_id = h.id ORDER BY fo.id DESC LIMIT 1) AS receipt_status
+                     FROM history h
                      LEFT JOIN books b ON h.book_id = b.id
                      ORDER BY h.fixed_at DESC
                      LIMIT ? OFFSET ?''', (per_page, offset))
@@ -7489,6 +8008,13 @@ def settings_page():
         config['series_grouping'] = 'series_grouping' in request.form
         config['ebook_management'] = 'ebook_management' in request.form
         config['ebook_library_mode'] = request.form.get('ebook_library_mode', 'merge')
+        config['movie_manager_enabled'] = 'movie_manager_enabled' in request.form
+        config['tv_manager_enabled'] = 'tv_manager_enabled' in request.form
+        plex_db_path = request.form.get('plex_db_path', '').strip()
+        if not plex_db_path or os.path.isabs(plex_db_path):
+            config['plex_db_path'] = plex_db_path
+        else:
+            logger.warning("Ignoring relative Plex database path from Settings")
         # Verification layer settings (added beta.43)
         config['enable_api_lookups'] = 'enable_api_lookups' in request.form
         config['enable_isbn_lookup'] = 'enable_isbn_lookup' in request.form
@@ -7528,6 +8054,10 @@ def settings_page():
         config['update_channel'] = request.form.get('update_channel', 'stable')
         config['naming_format'] = request.form.get('naming_format', 'author/title')
         config['custom_naming_template'] = request.form.get('custom_naming_template', '{author}/{title}').strip()
+        # Issue #200: optional separate template for standalone (non-series) books
+        config['custom_naming_template_standalone'] = request.form.get('custom_naming_template_standalone', '').strip()
+        # Issue #295: comma-separated ripper/release tags to preserve
+        config['ripper_tags'] = request.form.get('ripper_tags', '').strip()
         # Watch folder settings
         config['watch_mode'] = 'watch_mode' in request.form
         config['watch_folder'] = request.form.get('watch_folder', '').strip()
@@ -7536,12 +8066,19 @@ def settings_page():
         config['watch_interval_seconds'] = int(request.form.get('watch_interval_seconds', 60))
         config['watch_delete_empty_folders'] = 'watch_delete_empty_folders' in request.form
         config['watch_min_file_age_seconds'] = int(request.form.get('watch_min_file_age_seconds', 30))
+        config['presort_enabled'] = 'presort_enabled' in request.form
+        config['presort_auto_apply'] = 'presort_auto_apply' in request.form
+        config['presort_use_fingerprints'] = 'presort_use_fingerprints' in request.form
+        presort_settle = int(request.form.get('presort_settle_seconds', 300))
+        config['presort_settle_seconds'] = max(30, min(presort_settle, 86400))
         # Author initials setting (Issue #54)
         config['standardize_author_initials'] = 'standardize_author_initials' in request.form
         # Strip "Unabridged" from titles (Issue #92)
         config['strip_unabridged'] = 'strip_unabridged' in request.form
         # Community contributions setting
         config['contribute_to_community'] = 'contribute_to_community' in request.form
+        config['receive_corrections'] = 'receive_corrections' in request.form
+        config['auto_apply_corrections'] = 'auto_apply_corrections' in request.form
         # P2P cache setting (Issue #62)
         config['enable_p2p_cache'] = 'enable_p2p_cache' in request.form
 
@@ -7595,6 +8132,8 @@ def settings_page():
         if new_google_books_key:
             secrets['google_books_api_key'] = new_google_books_key
         if new_bookdb_key:
+            if new_bookdb_key != secrets.get('bookdb_api_key'):
+                clear_terminal_server_denial()
             secrets['bookdb_api_key'] = new_bookdb_key
         save_secrets(secrets)
 
@@ -8659,6 +9198,117 @@ def api_apply_fix(history_id):
     log_action("apply_fix", detail=f"history_id={history_id}", result="success" if success else "error")
     return jsonify({'success': success, 'message': message})
 
+
+@app.route('/api/file-operation-receipt/<int:operation_id>')
+def api_file_operation_receipt(operation_id):
+    """Return a durable file handoff receipt and its inventories."""
+    conn = get_db()
+    c = conn.cursor()
+    c.execute('SELECT * FROM file_operations WHERE id = ?', (operation_id,))
+    operation = c.fetchone()
+    if not operation:
+        conn.close()
+        return jsonify({'success': False, 'error': 'Transfer receipt not found'}), 404
+
+    c.execute('''SELECT phase, relative_path, entry_type, size, sha256, verified
+                 FROM file_operation_inventory
+                 WHERE operation_id = ?
+                 ORDER BY CASE phase WHEN 'source' THEN 1 WHEN 'destination' THEN 2 ELSE 3 END,
+                          relative_path''', (operation_id,))
+    inventory = [dict(row) for row in c.fetchall()]
+    conn.close()
+    return jsonify({
+        'success': True,
+        'operation': dict(operation),
+        'inventory': inventory,
+    })
+
+
+@app.route('/api/presort/scan', methods=['POST'])
+def api_presort_scan():
+    """Create pre-sort plans without changing any watch-folder files."""
+    try:
+        summary = _scan_watch_presort(load_config())
+        log_action('presort_scan', detail=f"created={summary['created']} deferred={summary['deferred']}", result='success')
+        return jsonify({'success': True, **summary})
+    except Exception as exc:
+        logger.error(f'Pre-sort scan failed: {exc}', exc_info=True)
+        log_action('presort_scan', detail=str(exc), result='error')
+        return jsonify({'success': False, 'error': str(exc)}), 400
+
+
+@app.route('/api/presort/plan/<int:plan_id>/apply', methods=['POST'])
+def api_presort_apply(plan_id):
+    """Apply one reviewed plan through the durable handoff transaction."""
+    success, message, operation_id = apply_presort_plan(get_db, load_config(), plan_id)
+    log_action('presort_apply', detail=f'plan_id={plan_id} operation_id={operation_id}', result='success' if success else 'error')
+    return jsonify({
+        'success': success,
+        'message': message,
+        'operation_id': operation_id,
+    }), 200 if success else 409
+
+
+@app.route('/api/presort/plan/<int:plan_id>/reject', methods=['POST'])
+def api_presort_reject(plan_id):
+    """Reject a plan without changing files."""
+    success, message = reject_presort_plan(get_db, plan_id)
+    log_action('presort_reject', detail=f'plan_id={plan_id}', result='success' if success else 'error')
+    return jsonify({'success': success, 'message': message}), 200 if success else 409
+
+
+@app.route('/api/presort/operation/<int:operation_id>/undo', methods=['POST'])
+def api_presort_undo(operation_id):
+    """Undo a committed pre-sort operation and verify every source hash."""
+    success, message = undo_presort_operation(get_db, load_config(), operation_id)
+    log_action('presort_undo', detail=f'operation_id={operation_id}', result='success' if success else 'error')
+    return jsonify({'success': success, 'message': message}), 200 if success else 409
+
+
+@app.route('/api/presort/receipt/<int:operation_id>')
+def api_presort_receipt(operation_id):
+    """Return the complete per-file pre-sort handoff receipt."""
+    receipt = get_presort_receipt(get_db, operation_id)
+    if not receipt:
+        return jsonify({'success': False, 'error': 'Pre-sort receipt not found'}), 404
+    return jsonify({'success': True, **receipt})
+
+# Issue #320: profile keys that describe *which book* a proposal identified. A
+# rejected proposal must not leave them behind: the book would keep the wrong
+# name, and the corrections feed matches books by skaldleita_book_id. Keys that
+# describe the recording (fingerprint, voice IDs, ripper) or user/audio language
+# choices are kept.
+REJECTED_IDENTITY_PROFILE_KEYS = (
+    'author', 'title', 'narrator', 'series', 'series_num', 'year', 'edition', 'variant',
+    'book_id', 'skaldleita_book_id', 'skaldleita_source_url', 'version_id',
+    # The verdict about the rejected identity must go with it, or the deep
+    # re-verify pass still treats the book as already verified at high confidence.
+    'overall_confidence', 'verification_layers_used', 'issues', 'needs_attention',
+)
+
+
+def _discard_rejected_identity(c, history_row):
+    """Restore a book's pre-proposal name and drop the rejected identification."""
+    book_id = history_row['book_id']
+    c.execute('SELECT profile FROM books WHERE id = ?', (book_id,))
+    book = c.fetchone()
+    if not book:
+        return
+    profile_json = book['profile']
+    if profile_json:
+        try:
+            profile = json.loads(profile_json)
+        except (TypeError, ValueError):
+            profile = None
+        if isinstance(profile, dict):
+            for key in REJECTED_IDENTITY_PROFILE_KEYS:
+                profile.pop(key, None)
+            profile_json = json.dumps(profile)
+    c.execute('''UPDATE books SET current_author = ?, current_title = ?, profile = ?, confidence = 0
+                 WHERE id = ?''',
+              (history_row['old_author'], history_row['old_title'], profile_json, book_id))
+
+
 @app.route('/api/reject_fix/<int:history_id>', methods=['POST'])
 def api_reject_fix(history_id):
     """Reject a pending fix - delete it and mark book as OK."""
@@ -8666,16 +9316,24 @@ def api_reject_fix(history_id):
     c = conn.cursor()
 
     # Get the history entry
-    c.execute('SELECT book_id FROM history WHERE id = ?', (history_id,))
+    c.execute('SELECT book_id, old_author, old_title, status FROM history WHERE id = ?', (history_id,))
     row = c.fetchone()
     if not row:
         conn.close()
         return jsonify({'success': False, 'error': 'Fix not found'})
+    if row['status'] != 'pending_fix':
+        # Only an unapplied proposal can be rejected. An applied fix is undone
+        # (which moves the files back); rejecting it would rename the book in the
+        # database while the folder keeps the new name, and drop its receipt row.
+        conn.close()
+        return jsonify({'success': False,
+                        'error': f"Only pending fixes can be rejected (this one is '{row['status']}'); use Undo"}), 409
 
     book_id = row['book_id']
+    _discard_rejected_identity(c, row)
 
     # Delete the history entry
-    c.execute('DELETE FROM history WHERE id = ?', (history_id,))
+    c.execute("DELETE FROM history WHERE id = ? AND status = 'pending_fix'", (history_id,))
 
     # Mark book as verified/OK so it doesn't get re-queued
     c.execute("UPDATE books SET status = 'verified' WHERE id = ?", (book_id,))
@@ -8753,6 +9411,10 @@ def api_reject_all_pending():
     if count == 0:
         conn.close()
         return jsonify({'success': True, 'message': 'No pending fixes to reject', 'rejected': 0})
+
+    c.execute("SELECT book_id, old_author, old_title FROM history WHERE status = 'pending_fix'")
+    for row in c.fetchall():
+        _discard_rejected_identity(c, row)
 
     # Reset books to pending status (NOT verified - user just rejected the proposed fix)
     # Reset verification_layer so they can be re-processed if desired
@@ -9019,7 +9681,6 @@ def api_undo_all_drastic():
 @app.route('/api/undo/<int:history_id>', methods=['POST'])
 def api_undo(history_id):
     """Undo a fix - rename folder back to original name and restore original tags."""
-    import shutil
     from audio_tagging import restore_tags_from_sidecar
 
     conn = get_db()
@@ -9035,6 +9696,19 @@ def api_undo(history_id):
 
     old_path = record['old_path']
     new_path = record['new_path']
+
+    # Apply-fix receipts retain the exact object that moved. This matters for a
+    # loose audiobook: books.path/history.new_path point at its containing book
+    # folder, while undo must move only the original file back.
+    c.execute('''SELECT id, source_path, destination_path, destination_existed
+                 FROM file_operations
+                 WHERE history_id = ? AND operation_type = 'apply_fix'
+                       AND status = 'committed'
+                 ORDER BY id DESC LIMIT 1''', (history_id,))
+    apply_receipt = c.fetchone()
+    if apply_receipt:
+        old_path = apply_receipt['source_path']
+        new_path = apply_receipt['destination_path']
 
     # Check if the new_path exists (current location)
     if not os.path.exists(new_path):
@@ -9108,6 +9782,44 @@ def api_undo(history_id):
             'error': 'Safety block: path is outside library boundary'
         }), 403
 
+    undo_roots = list(library_paths)
+    if watch_folder:
+        undo_roots.append(watch_resolved)
+    if watch_output_folder:
+        undo_roots.append(watch_out_resolved)
+
+    # Issue #327: take the 'undoing' marker before anything touches the files
+    # (tag restore included), so a concurrent second Undo is refused up front
+    # and startup recovery can finish or reverse a hard-killed undo.
+    if apply_receipt:
+        undo_operation_id = apply_receipt['id']
+        undo_prior_status = 'committed'
+    else:
+        # Fix applied before receipts existed: same orientation as an apply
+        # receipt (source = original, destination = applied location).
+        c.execute('''INSERT INTO file_operations
+                     (history_id, book_id, operation_type, source_path, destination_path,
+                      database_destination, status, destination_existed)
+                     VALUES (?, ?, 'undo_fix', ?, ?, ?, 'preparing', 0)''',
+                  (history_id, record['book_id'], str(old_path), str(new_path), str(new_path)))
+        undo_operation_id = c.lastrowid
+        undo_prior_status = None  # nothing to keep if the undo is abandoned
+    if not mark_undo_started(c, history_id, undo_operation_id):
+        conn.rollback()
+        conn.close()
+        return jsonify({'success': False,
+                        'error': 'This fix is not in an undoable state (already undone or being undone)'}), 409
+    conn.commit()
+
+    def _abandon_undo():
+        """The files are at the applied location: the fix stands."""
+        try:
+            mark_undo_abandoned(c, history_id, undo_operation_id, undo_prior_status)
+            conn.commit()
+        except Exception as mark_error:
+            # Startup recovery reconciles the 'undoing' row from the files on disk.
+            logger.error(f"Undo for history {history_id}: could not clear undo marker: {mark_error}")
+
     try:
         new_path_obj = Path(new_path)
 
@@ -9129,51 +9841,106 @@ def api_undo(history_id):
                 tags_restored = True
                 tags_message = f" Tags restored for {restore_result['files_restored']} file(s)."
                 logger.info(f"Undo: Restored tags for {restore_result['files_restored']} files")
-            elif restore_result.get('error'):
+            elif restore_result.get('error') and not restore_result.get('no_sidecar'):
+                # No sidecar means LM never rewrote these tags: nothing to restore.
                 tags_message = f" (Tag restore note: {restore_result['error']})"
         except Exception as tag_err:
             logger.warning(f"Could not restore tags during undo: {tag_err}")
             tags_message = " (Tags could not be restored)"
 
-        # Ensure parent directory exists (may have been cleaned up)
-        Path(old_path).parent.mkdir(parents=True, exist_ok=True)
-
-        # Rename back to original
-        shutil.move(new_path, old_path)
-        logger.info(f"Undo: Renamed '{new_path}' back to '{old_path}'")
-
-        # Clean up empty parent folder if we moved a file
-        if new_path_obj.is_file():
-            try:
-                parent = new_path_obj.parent
-                if parent.exists() and not any(parent.iterdir()):
-                    parent.rmdir()
-                    logger.info(f"Undo: Removed empty folder {parent}")
-            except OSError:
-                pass
-
-        # Update history record
-        c.execute('''UPDATE history SET status = 'undone', error_message = ?
-                     WHERE id = ?''', (f'Manually undone by user{tags_message}', history_id))
-
-        # Update book record back to original - use 'protected' status so deep rescan won't re-queue
-        c.execute('''UPDATE books SET
-                     current_author = ?, current_title = ?, path = ?, status = 'protected'
-                     WHERE id = ?''',
-                  (record['old_author'], record['old_title'], old_path, record['book_id']))
-
+        # Issue #321: undo is a verified transfer, like apply. Inventory what is
+        # being moved back, move it with the same no-overwrite, boundary-checked
+        # helper apply's rollback uses (which also removes emptied author
+        # folders), then require the restored inventory to match exactly.
+        # Tags (if any) were restored above and can't be re-embedded, so every
+        # failure below says so instead of claiming the files are unchanged.
+        tags_note = "; the original tags were already restored" if tags_restored else ""
+        recreate_empty = bool(apply_receipt and apply_receipt['destination_existed'])
+        moving_inventory = build_file_inventory(new_path, undo_roots)
+        # What is about to move, for startup recovery to verify against.
+        store_inventory(c, undo_operation_id, 'undo', moving_inventory)
         conn.commit()
+
+        moved_back, move_detail = rollback_filesystem_move(old_path, new_path, undo_roots)
+        if not moved_back:
+            _abandon_undo()
+            conn.close()
+            logger.error(f"Undo refused for history {history_id}: {move_detail}")
+            return jsonify({'success': False, 'error': f'Undo refused: {move_detail}{tags_note}'}), 409
+
+        def _reverse_undo(reason):
+            """Put the files back at the applied location and report honestly."""
+            back_ok, back_detail = rollback_filesystem_move(
+                new_path, old_path, undo_roots, recreate_empty_destination=False)
+            error = reason
+            if back_ok:
+                error += f"; the files were moved back to the applied location{tags_note}"
+                _abandon_undo()
+            else:
+                error += f". MANUAL RECOVERY REQUIRED: source={old_path}; destination={new_path} ({back_detail})"
+                try:
+                    c.execute("UPDATE history SET status = 'error', error_message = ? WHERE id = ?",
+                              (error, history_id))
+                    c.execute("UPDATE file_operations SET status = 'rollback_failed', error_message = ?, "
+                              "updated_at = CURRENT_TIMESTAMP WHERE id = ?", (back_detail, undo_operation_id))
+                    conn.commit()
+                except Exception as mark_error:
+                    logger.error(f"Undo for history {history_id}: could not record manual recovery: {mark_error}")
+            conn.close()
+            logger.error(f"Undo for history {history_id}: {error}")
+            return jsonify({'success': False, 'error': error}), 500
+
+        try:
+            restored_inventory = build_file_inventory(old_path, undo_roots)
+        except Exception as inventory_error:
+            return _reverse_undo(f"Undo could not verify the restored files ({inventory_error})")
+        if not inventories_match(moving_inventory, restored_inventory):
+            return _reverse_undo("Undo verification failed: restored files did not match what was moved")
+        logger.info(f"Undo: Renamed '{new_path}' back to '{old_path}' (inventory verified)")
+
+        # The receipt, history and book rows are one transaction. If it fails,
+        # the files go back to the applied location so disk and database agree.
+        try:
+            receipt_note = record_undo_completion(c, record, undo_operation_id, restored_inventory,
+                                                  old_path, tags_message)
+            if receipt_note:
+                tags_message += f" Note: {receipt_note.lower()}."
+            conn.commit()
+        except Exception as db_error:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            return _reverse_undo(f"Undo could not be recorded ({db_error})")
         conn.close()
+        # Only once the undo is committed: a recreated folder at the applied
+        # path would make a reverse above see both paths and refuse.
+        if recreate_empty and not os.path.exists(new_path):
+            # Apply moved into a folder that already existed empty; leave it as found.
+            try:
+                os.makedirs(new_path, exist_ok=True)
+            except OSError as e:
+                logger.warning(f"Undo: could not recreate pre-existing empty folder {new_path}: {e}")
 
         return jsonify({
             'success': True,
-            'message': f"Undone! Renamed back to: {record['old_author']} / {record['old_title']}{tags_message}",
+            'message': f"Undone! Renamed back to: {record['old_author'] or 'Unknown author'} / {record['old_title']}{tags_message}",
             'tags_restored': tags_restored
         })
 
     except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         conn.close()
         logger.error(f"Undo failed: {e}")
+        # Settle the 'undoing' marker from what is actually on disk now, the
+        # same way startup does, instead of leaving it until the next restart.
+        try:
+            recover_interrupted_undos(get_db, config, history_id=history_id)
+        except Exception as recover_error:
+            logger.error(f"Undo for history {history_id}: could not reconcile: {recover_error}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -9840,17 +10607,14 @@ def api_recent_activity():
         confidence = profile_data.get('overall_confidence', 0)
         author = row['current_author'] or ''
 
-        # Format book number (B1, B2, etc.) - strip .0 from whole numbers
+        # Series position for the "#" column - strip .0 from whole numbers (4.0 -> 4)
         book_num_str = ''
         if series_num:
             try:
                 num = float(series_num)
-                if num == int(num):
-                    book_num_str = f"B{int(num)}"
-                else:
-                    book_num_str = f"B{series_num}"
-            except (ValueError, TypeError):
-                book_num_str = f"B{series_num}"
+                book_num_str = str(int(num)) if num == int(num) else str(series_num)
+            except (ValueError, TypeError, OverflowError):
+                book_num_str = str(series_num)
 
         # Check if author-narrated (compare normalized names)
         is_author_narrated = False
@@ -9917,11 +10681,8 @@ def api_recent_activity():
 def api_orphans():
     """Find orphan audio files (files sitting directly in author folders)."""
     config = load_config()
-    orphans = []
-
-    for lib_path in config.get('library_paths', []):
-        lib_orphans = find_orphan_audio_files(lib_path, config)
-        orphans.extend(lib_orphans)
+    # Explicit orphan view: bypass the cache for fresh disk state (Issue #290)
+    orphans = get_cached_orphans(config, force_refresh=True)
 
     return jsonify({
         'count': len(orphans),
@@ -9942,6 +10703,8 @@ def api_organize_orphan():
 
     config = load_config()
     success, message = organize_orphan_files(author_path, book_title, files, config)
+    if success:
+        invalidate_orphan_cache()  # Issue #290: disk state changed
 
     return jsonify({
         'success': success,
@@ -9955,9 +10718,10 @@ def api_organize_all_orphans():
     config = load_config()
     results = {'organized': 0, 'errors': 0, 'details': []}
 
-    for lib_path in config.get('library_paths', []):
-        orphans = find_orphan_audio_files(lib_path, config)
-
+    # Fresh scan of current disk state, then invalidate since organizing
+    # changes what's on disk (Issue #290)
+    orphans = get_cached_orphans(config, force_refresh=True)
+    try:
         for orphan in orphans:
             if orphan['detected_title'] == 'Unknown Album':
                 results['errors'] += 1
@@ -9977,6 +10741,8 @@ def api_organize_all_orphans():
             else:
                 results['errors'] += 1
                 results['details'].append(f"Error: {orphan['author']}: {message}")
+    finally:
+        invalidate_orphan_cache()
 
     # Issue #57: Auto-scan after organizing to pick up newly created book folders
     # This ensures the database reflects the new folder structure
@@ -10023,6 +10789,8 @@ def api_library():
 
     # Whitelist of sortable columns per table context
     BOOK_SORT_COLS = {'author': 'current_author', 'title': 'current_title', 'status': 'status'}
+    # The All view joins history, so a bare "status" is ambiguous there.
+    ALL_SORT_COLS = {'author': 'b.current_author', 'title': 'b.current_title', 'status': 'b.status'}
     HISTORY_SORT_COLS = {'author': 'h.old_author', 'title': 'h.old_title', 'status': 'h.status', 'date': 'h.fixed_at'}
     QUEUE_SORT_COLS = {'author': 'b.current_author', 'title': 'b.current_title', 'priority': 'q.priority'}
 
@@ -10114,10 +10882,9 @@ def api_library():
     c.execute("SELECT COUNT(*) FROM books WHERE validation_status = 'invalid'")
     counts['validation_failed'] = c.fetchone()[0]
 
-    # Count orphans (detected on-the-fly)
-    orphan_list = []
-    for lib_path in config.get('library_paths', []):
-        orphan_list.extend(find_orphan_audio_files(lib_path))
+    # Count orphans (Issue #290: cached disk scan - rescan when viewing the
+    # orphan tab or when the cache is stale)
+    orphan_list = get_cached_orphans(config, force_refresh=(status_filter == 'orphan'))
     counts['orphan'] = len(orphan_list)
 
     # Update 'all' count to include orphans
@@ -10462,14 +11229,28 @@ def api_library():
         counts['search'] = c.fetchone()[0]
 
     else:  # 'all' - show everything from books table
-        order = build_order_by(BOOK_SORT_COLS, 'current_author ASC, current_title ASC')
+        # Issue #339: join ONE history row per book and expose that row's id:
+        # the row actions (Apply/Reject/Undo/Dismiss) take a history id, not a
+        # book id. Pick the row those actions need: the pending fix if any; for
+        # a fixed book, its newest applied fix (Undo must not hit a later
+        # 'undone' or 'error' row); otherwise the newest entry.
+        order = build_order_by(ALL_SORT_COLS, 'b.current_author ASC, b.current_title ASC')
         c.execute('''SELECT b.id, b.path, b.current_author, b.current_title, b.status,
                             b.user_locked, b.confidence, b.media_type, b.folder_triage,
+                            h.id as history_id,
                             h.old_author, h.old_title, h.new_author, h.new_title,
                             h.old_path, h.new_path, h.status as history_status,
                             h.fixed_at, h.error_message
                      FROM books b
-                     LEFT JOIN history h ON h.book_id = b.id
+                     LEFT JOIN history h ON h.id = (
+                         SELECT h2.id FROM history h2
+                         WHERE h2.book_id = b.id
+                         ORDER BY CASE WHEN h2.status = 'pending_fix' THEN 0
+                                       WHEN h2.status = 'fixed' AND (SELECT bs.status FROM books bs
+                                                                     WHERE bs.id = h2.book_id) = 'fixed' THEN 1
+                                       ELSE 2 END,
+                                  h2.id DESC
+                         LIMIT 1)
                      WHERE b.status NOT IN ('series_folder', 'multi_book_files')
                      ''' + order + '''
                      LIMIT ? OFFSET ?''', (per_page, offset))
@@ -10508,6 +11289,7 @@ def api_library():
             }
             # Overlay history data when present
             if history_status:
+                item['id'] = row['history_id']
                 item['old_author'] = row['old_author']
                 item['old_title'] = row['old_title']
                 item['new_author'] = row['new_author']
@@ -10972,7 +11754,7 @@ def api_bug_report():
         api_status['audiobookshelf'] = 'not configured'
 
     # BookDB
-    bookdb_url = config.get('bookdb_url', 'https://bookdb.deucebucket.com')
+    bookdb_url = get_bookdb_url(config.get('bookdb_url'))
     try:
         resp = requests.get(f"{bookdb_url}/health", timeout=5)
         api_status['bookdb'] = 'connected' if resp.status_code == 200 else f'error ({resp.status_code})'
@@ -11248,7 +12030,7 @@ def api_skaldleita_register():
         return jsonify({'success': False, 'error': 'Valid email address required'})
 
     config = load_config()
-    bookdb_url = config.get('bookdb_url', 'https://bookdb.deucebucket.com')
+    bookdb_url = get_bookdb_url(config.get('bookdb_url'))
     instance_id = get_instance_id()
 
     # Get library stats for registration metadata
@@ -11271,10 +12053,7 @@ def api_skaldleita_register():
                 'total_books': total_books,
                 'library_name': data.get('library_name', '')
             },
-            headers={
-                'User-Agent': f'LibraryManager/{APP_VERSION}',
-                'Content-Type': 'application/json'
-            },
+            headers={**get_signed_headers(), 'Content-Type': 'application/json'},
             timeout=30
         )
 
@@ -11286,6 +12065,7 @@ def api_skaldleita_register():
                     secrets = load_secrets()
                     secrets['bookdb_api_key'] = result['api_key']
                     save_secrets(secrets)
+                    clear_terminal_server_denial()
                 except Exception as e:
                     logger.error(f"Failed to save API key to secrets: {e}")
                     return jsonify({'success': False, 'error': 'Got key but failed to save it locally'})
@@ -11328,12 +12108,12 @@ def api_skaldleita_validate():
     if not api_key:
         return jsonify({'success': False, 'valid': False, 'error': 'No API key configured'})
 
-    bookdb_url = config.get('bookdb_url', 'https://bookdb.deucebucket.com')
+    bookdb_url = get_bookdb_url(config.get('bookdb_url'))
 
     try:
         resp = requests.get(
             f"{bookdb_url}/api/validate-key",
-            headers={'X-API-Key': api_key, 'User-Agent': f'LibraryManager/{APP_VERSION}'},
+            headers=get_bookdb_headers(api_key),
             timeout=10
         )
 
@@ -11369,7 +12149,7 @@ def api_instance_info():
 def api_test_bookdb():
     """Test connection to BookDB."""
     config = load_config()
-    bookdb_url = config.get('bookdb_url', 'https://bookdb.deucebucket.com')
+    bookdb_url = get_bookdb_url(config.get('bookdb_url'))
 
     try:
         resp = requests.get(f"{bookdb_url}/stats", timeout=5)
@@ -11433,6 +12213,10 @@ def api_clear_api_key():
         if key_name in secrets:
             del secrets[key_name]
             save_secrets(secrets)
+            if key_name == 'bookdb_api_key':
+                # This is an explicit credential change, not an automatic
+                # fallback after a rejected request.
+                clear_terminal_server_denial()
             logger.info(f"Cleared API key: {key_name}")
             return jsonify({
                 'success': True,
@@ -12111,6 +12895,11 @@ def api_search_bookdb():
     if not query or len(query) < 2:
         return jsonify({'error': 'Query must be at least 2 characters', 'results': []})
 
+    denial = get_terminal_server_denial()
+    if denial:
+        return jsonify({'error': 'Skaldleita denied this client',
+                        'error_code': denial['code'], 'results': []}), denial['status_code']
+
     # Keep original query for series number extraction
     original_query = query
 
@@ -12151,18 +12940,19 @@ def api_search_bookdb():
             params['author'] = author
 
         # Build headers with auth (Skaldleita requires auth on all endpoints)
+        config = load_config()
         secrets = load_secrets()
-        api_key = secrets.get('bookdb_api_key') or BOOKDB_PUBLIC_KEY
-        headers = get_signed_headers() or {}
-        headers['X-API-Key'] = api_key
+        api_key = secrets.get('bookdb_api_key')
+        base_url = get_bookdb_url(config.get('bookdb_url'))
 
         if search_type == 'all':
-            endpoint = f"{BOOKDB_API_URL}/search"
+            endpoint = f"{base_url}/search"
         else:
-            endpoint = f"{BOOKDB_API_URL}/search/{search_type}"
+            endpoint = f"{base_url}/search/{search_type}"
 
         # Longer timeout for cold start (embedding model can take 45-60s to load)
-        resp = requests.get(endpoint, params=params, headers=headers, timeout=60)
+        resp = requests.get(
+            endpoint, params=params, headers=get_bookdb_headers(api_key), timeout=60)
 
         if resp.status_code == 429:
             retry_after = resp.headers.get('Retry-After', '60')
@@ -12177,7 +12967,14 @@ def api_search_bookdb():
                 'results': []
             }), 429
 
-        if resp.status_code == 200:
+        denial = handle_terminal_auth_response(resp, 'MANUAL SKALDLEITA SEARCH')
+        if denial:
+            return jsonify({
+                'error': 'Skaldleita denied this client',
+                'error_code': denial['code'],
+                'results': [],
+            }), denial['status_code']
+        elif resp.status_code == 200:
             results = resp.json()
             # Enrich results with extracted series info if they lack it
             if results and extracted_series_num:
@@ -12297,7 +13094,8 @@ def api_bookdb_stats():
     Uses public /stats endpoint - no API key required.
     """
     try:
-        resp = requests.get(f"{BOOKDB_API_URL}/stats", timeout=5)
+        config = load_config()
+        resp = requests.get(f"{get_bookdb_url(config.get('bookdb_url'))}/stats", timeout=5)
         if resp.status_code == 200:
             return jsonify(resp.json())
         return jsonify({'error': f'BookBucket API error: {resp.status_code}'})
@@ -12313,13 +13111,23 @@ def api_book_detail(book_id):
     Get full book details from BookBucket + ABS status.
     Used for hover cards and detail modals.
     """
+    denial = get_terminal_server_denial()
+    if denial:
+        return jsonify({'error': 'Skaldleita denied this client',
+                        'error_code': denial['code']}), denial['status_code']
     try:
         # Fetch full book details from BookBucket
+        config = load_config()
         secrets = load_secrets()
-        api_key = secrets.get('bookdb_api_key') or BOOKDB_PUBLIC_KEY
-        headers = get_signed_headers() or {}
-        headers['X-API-Key'] = api_key
-        resp = requests.get(f"{BOOKDB_API_URL}/book/{book_id}", headers=headers, timeout=10)
+        api_key = secrets.get('bookdb_api_key')
+        resp = requests.get(
+            f"{get_bookdb_url(config.get('bookdb_url'))}/book/{book_id}",
+            headers=get_bookdb_headers(api_key), timeout=10)
+
+        denial = handle_terminal_auth_response(resp, 'SKALDLEITA BOOK DETAIL')
+        if denial:
+            return jsonify({'error': 'Skaldleita denied this client',
+                            'error_code': denial['code']}), denial['status_code']
 
         if resp.status_code != 200:
             return jsonify({'error': f'Book not found (status {resp.status_code})'})
@@ -12391,12 +13199,22 @@ def api_author_detail(author_id):
     Get author details from BookBucket.
     Used for hover cards on author search results.
     """
+    denial = get_terminal_server_denial()
+    if denial:
+        return jsonify({'error': 'Skaldleita denied this client',
+                        'error_code': denial['code']}), denial['status_code']
     try:
+        config = load_config()
         secrets = load_secrets()
-        api_key = secrets.get('bookdb_api_key') or BOOKDB_PUBLIC_KEY
-        headers = get_signed_headers() or {}
-        headers['X-API-Key'] = api_key
-        resp = requests.get(f"{BOOKDB_API_URL}/author/{author_id}", headers=headers, timeout=10)
+        api_key = secrets.get('bookdb_api_key')
+        resp = requests.get(
+            f"{get_bookdb_url(config.get('bookdb_url'))}/author/{author_id}",
+            headers=get_bookdb_headers(api_key), timeout=10)
+
+        denial = handle_terminal_auth_response(resp, 'SKALDLEITA AUTHOR DETAIL')
+        if denial:
+            return jsonify({'error': 'Skaldleita denied this client',
+                            'error_code': denial['code']}), denial['status_code']
 
         if resp.status_code != 200:
             return jsonify({'error': f'Author not found (status {resp.status_code})'})
@@ -12417,12 +13235,22 @@ def api_series_detail(series_id):
     Get series details from BookBucket.
     Used for hover cards on series search results.
     """
+    denial = get_terminal_server_denial()
+    if denial:
+        return jsonify({'error': 'Skaldleita denied this client',
+                        'error_code': denial['code']}), denial['status_code']
     try:
+        config = load_config()
         secrets = load_secrets()
-        api_key = secrets.get('bookdb_api_key') or BOOKDB_PUBLIC_KEY
-        headers = get_signed_headers() or {}
-        headers['X-API-Key'] = api_key
-        resp = requests.get(f"{BOOKDB_API_URL}/series/{series_id}", headers=headers, timeout=10)
+        api_key = secrets.get('bookdb_api_key')
+        resp = requests.get(
+            f"{get_bookdb_url(config.get('bookdb_url'))}/series/{series_id}",
+            headers=get_bookdb_headers(api_key), timeout=10)
+
+        denial = handle_terminal_auth_response(resp, 'SKALDLEITA SERIES DETAIL')
+        if denial:
+            return jsonify({'error': 'Skaldleita denied this client',
+                            'error_code': denial['code']}), denial['status_code']
 
         if resp.status_code != 200:
             return jsonify({'error': f'Series not found (status {resp.status_code})'})
@@ -12544,13 +13372,24 @@ def api_manual_match():
                 lib_path = old_p.parent.parent
 
         # Detect language from title for multi-language naming
-        lang_code = detect_title_language(new_title) if new_title else None
+        lang_code = detect_title_language(new_title, config.get('preferred_language', 'en')) if new_title else None
+
+        # Issue #294: ASIN for the {asin} template variable - prefer the
+        # selected BookDB result, fall back to the persisted profile
+        c.execute('SELECT profile FROM books WHERE id = ?', (book_id,))
+        _profile_row = c.fetchone()
+        _profile_json = _profile_row['profile'] if _profile_row else None
+        asin_for_path = _extract_book_id(bookdb_result) or _extract_book_id(_profile_json)
+
+        # Issue #295: preserve ripper/release tag from profile or original folder
+        ripper_tag = _resolve_ripper_tag(str(old_path), _profile_json, config)
 
         # Build the new path
         new_path = build_new_path(lib_path, new_author, new_title,
                                   series=new_series, series_num=new_series_num,
                                   narrator=new_narrator, year=new_year,
-                                  language_code=lang_code, config=config)
+                                  language_code=lang_code, asin=asin_for_path,
+                                  ripper=ripper_tag, config=config)
 
         if new_path is None:
             conn.close()
@@ -12718,13 +13557,24 @@ def api_edit_book():
                     lib_path = old_p.parent.parent
 
         # Detect language from title for multi-language naming
-        lang_code = detect_title_language(new_title) if new_title else None
+        lang_code = detect_title_language(new_title, config.get('preferred_language', 'en')) if new_title else None
+
+        # Issue #294: ASIN for the {asin} template variable - prefer the
+        # selected BookDB result, fall back to the persisted profile
+        c.execute('SELECT profile FROM books WHERE id = ?', (book_id,))
+        _profile_row = c.fetchone()
+        _profile_json = _profile_row['profile'] if _profile_row else None
+        asin_for_path = _extract_book_id(bookdb_result) or _extract_book_id(_profile_json)
+
+        # Issue #295: preserve ripper/release tag from profile or original folder
+        ripper_tag = _resolve_ripper_tag(str(old_path), _profile_json, config)
 
         # Build the new path
         new_path = build_new_path(lib_path, new_author, new_title,
                                   series=new_series, series_num=new_series_num,
                                   narrator=new_narrator, year=new_year,
-                                  language_code=lang_code, config=config)
+                                  language_code=lang_code, asin=asin_for_path,
+                                  ripper=ripper_tag, config=config)
 
         if new_path is None:
             conn.close()
@@ -12756,7 +13606,7 @@ def api_edit_book():
 
         return jsonify({
             'success': True,
-            'message': f'Saved and locked: {old_author}/{old_title} → {new_author}/{new_title}',
+            'message': f"Saved and locked: {old_author or 'Unknown author'}/{old_title} → {new_author}/{new_title}",
             'new_author': new_author,
             'new_title': new_title,
             'locked': True
@@ -12952,6 +13802,10 @@ if __name__ == '__main__':
     migrate_legacy_config()  # Migrate from old location if needed (Issue #23)
     init_config()  # Create config files if they don't exist
     init_db()
+    get_corrections_components()[0].start()
+    recover_interrupted_apply_fixes(get_db, load_config())
+    recover_interrupted_undos(get_db, load_config())  # Issue #327
+    recover_interrupted_presort_operations(get_db, load_config())
     cleanup_garbage_entries()  # Remove @eaDir, #recycle, etc. from database (Issue #88)
     cleanup_duplicate_history_entries()  # Remove duplicate history entries (Issue #79)
 

@@ -3,6 +3,7 @@
 from library_manager.utils.naming import (
     calculate_title_similarity,
     extract_series_from_title,
+    extract_ripper_tag,
     clean_search_title,
     standardize_initials,
     clean_author_name,
@@ -12,6 +13,7 @@ from library_manager.utils.validation import (
     is_unsearchable_query,
     is_garbage_author_match,
     is_garbage_match,
+    is_summary_match,
     is_placeholder_author,
     is_drastic_author_change,
     looks_like_asin,
@@ -22,6 +24,7 @@ from library_manager.utils.audio import (
     get_first_audio_file,
     extract_audio_sample,
     extract_audio_sample_from_middle,
+    build_limited_ffmpeg_command,
     find_audio_files,
     find_ebook_files,
 )
@@ -42,6 +45,7 @@ __all__ = [
     'is_unsearchable_query',
     'is_garbage_author_match',
     'is_garbage_match',
+    'is_summary_match',
     'is_placeholder_author',
     'is_drastic_author_change',
     'looks_like_asin',
@@ -51,6 +55,7 @@ __all__ = [
     'get_first_audio_file',
     'extract_audio_sample',
     'extract_audio_sample_from_middle',
+    'build_limited_ffmpeg_command',
     'find_audio_files',
     'find_ebook_files',
     # path_safety

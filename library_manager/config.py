@@ -61,6 +61,10 @@ SECRETS_PATH = DATA_DIR / 'secrets.json'
 
 DEFAULT_CONFIG = {
     "library_paths": [],  # Empty by default - user configures via Settings
+    "music_library_roots": [],  # [{"id": opaque stable name, "path": configured root}]
+    "movie_manager_enabled": False,  # Show the read-only Movie reconciliation manager
+    "tv_manager_enabled": False,  # Show the read-only TV reconciliation manager
+    "plex_db_path": "",  # Absolute path to a read-only Plex SQLite catalogue
     "ai_provider": "gemini",  # Primary text AI provider
     "openrouter_model": "",  # Populated from OpenRouter's live model list in Settings
     "gemini_model": "",  # Populated from Gemini's live model list in Settings
@@ -82,6 +86,8 @@ DEFAULT_CONFIG = {
     "update_channel": "beta",  # "stable", "beta", or "nightly"
     "naming_format": "author/title",  # "author/title", "author - title", "custom"
     "custom_naming_template": "{author}/{title}",  # Custom template with {author}, {title}, {series}, etc.
+    "custom_naming_template_standalone": "",  # Issue #200: optional separate template for non-series books; empty = use main template
+    "ripper_tags": "",  # Issue #295: comma-separated ripper/release tags to preserve (e.g. "H2OKing, SomeGroup"); empty = detection off
     "standardize_author_initials": True,  # Normalize initials: "James S A Corey" -> "James S. A. Corey" (Issue #54)
     # Metadata embedding settings
     "metadata_embedding_enabled": False,  # Embed tags into audio files when fixes are applied
@@ -115,6 +121,8 @@ DEFAULT_CONFIG = {
     # Skaldleita Trust Mode - controls how much LM trusts SL audio identification
     "sl_trust_mode": "full",               # "full" = trust 80%+ audio ID, "boost" = verify with APIs, "legacy" = use AI fallback
     "sl_confidence_threshold": 80,         # Minimum confidence to trust SL audio ID without AI verification
+    "receive_corrections": False,         # Opt in to startup/daily metadata corrections
+    "auto_apply_corrections": False,      # Independent opt-in; safe stored metadata only
     # Provider Chains - ordered lists of providers to try (first = primary, rest = fallbacks)
     # Audio providers: "bookdb" (Skaldleita), "gemini", "openrouter", "ollama", "openai_compatible"
     # Text providers: "gemini", "openrouter", "ollama", "openai_compatible"
@@ -142,6 +150,11 @@ DEFAULT_CONFIG = {
     "watch_interval_seconds": 60,          # How often to check for new files
     "watch_delete_empty_folders": True,    # Remove empty source folders after moving
     "watch_min_file_age_seconds": 30,      # Minimum file age before processing (wait for downloads to complete)
+    # Issues #292/#298: optional, receipt-backed pre-sort before watch ingestion
+    "presort_enabled": False,              # Detect split/merge/flatten plans in the watch folder
+    "presort_auto_apply": False,           # Auto-apply only high-confidence, fully assigned plans
+    "presort_settle_seconds": 300,         # Require every source file to remain unchanged this long
+    "presort_use_fingerprints": True,      # Ask Skaldleita fingerprints to resolve ambiguous bundles
     # Post-processing hooks - run commands/webhooks after a book is renamed (Issue #166)
     "post_processing_hooks": [],
     # Custom HTTP API layers - user-defined external API processing layers (Issue #185)
