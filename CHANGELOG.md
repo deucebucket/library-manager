@@ -2,6 +2,20 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.174] - Unreleased
+
+### Fixed
+- **#320: Rejecting a fix no longer keeps the rejected identity** - Reject and Reject All
+  restore the book's pre-proposal author/title and drop the rejected identification from
+  its profile (author/title/narrator/series/year/edition, book ID, Skaldleita book ID and
+  source), so the Library shows the real name and the corrections feed cannot target the
+  book as the rejected one. Audio fingerprint, voice IDs, ripper tag and language choices
+  are kept. Button status behavior is unchanged.
+  Only a pending (unapplied) fix can be rejected; an applied fix returns an error pointing
+  to Undo, instead of renaming the book in the database while its folder keeps the new
+  name. The rejected identification's confidence and verification layers are cleared too,
+  so the book isn't treated as already verified.
+
 ## [0.9.0-beta.173] - Unreleased
 
 ### Fixed

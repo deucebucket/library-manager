@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.173--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.174--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,11 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.174** - **Rejecting a wrong suggestion really rejects it**
+> - The book keeps its original name instead of the suggestion you turned down.
+> - The rejected match is removed from the book's profile, so Skaldleita corrections for
+>   that other book can no longer be applied to this one.
 
 > **beta.173** - **No more false book languages**
 > - A Skaldleita match's edition language no longer sets a book's language, so an English
