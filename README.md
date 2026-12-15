@@ -20,6 +20,10 @@
 > - Local Whisper no longer assumes every audiobook intro is English, so non-English books
 >   are identified from what the narrator actually says.
 
+> **beta.184** - **Library buttons act on the right book**
+> - In the Library's *All* view, Apply / Reject / Undo could act on a different book's fix.
+>   They now always target the row you clicked, and each book is listed once.
+
 > **beta.182** - **No more English books labelled in your language**
 > - A short English title like *Alien: Covenant Origins* is no longer guessed to be Dutch (or
 >   German, ...) just because that's your preferred language, so it isn't kept over a correct

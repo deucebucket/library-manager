@@ -11,6 +11,17 @@ All notable changes to Library Manager will be documented in this file.
   book was misidentified or not identified. Whisper now detects the spoken language (a known
   language can still be passed as a hint) and logs what it heard.
 
+## [0.9.0-beta.184] - Unreleased
+
+### Fixed
+- **#339: Library's All view could act on the wrong book** - In the default *All* view a row's
+  id was the book's id, but Apply, Reject, Undo and Dismiss send it as a fix id. Whenever a
+  book's id matched another book's fix id, those buttons acted on **that other book** (Apply on
+  *The Last Wish* applied *Season of Storms*' fix), or failed with "Fix not found". Rows now
+  carry their fix id, as in every other filter. A book with several history entries (for
+  example an old applied fix and a new pending one) now appears once, showing its pending fix or
+  else its newest entry, instead of once per entry.
+
 ## [0.9.0-beta.182] - Unreleased
 
 ### Fixed
