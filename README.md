@@ -21,6 +21,45 @@
 > - "Unknown author" instead of `None`; icon buttons are labelled for screen readers.
 > - The dashboard shows series position `4` instead of `B4` and escapes tag text.
 
+> **beta.178** - **Series folders aren't mistaken for authors**
+> - A folder like `The Witcher/last wish unabridged` is now checked instead of being treated
+>   as already correct: an author that starts with "The", a lowercase title, or
+>   "unabridged" in a title sends the book to identification.
+
+> **beta.177** - **No stray words in narrator and title folders**
+> - When an audio intro runs on ("Read by Kate Redding. Chapter One"), the extra words are
+>   trimmed before they can end up in a folder name.
+
+> **beta.176** - **Verified Undo**
+> - History Undo now checks every file it moves back against SHA-256 hashes and records the
+>   result on the fix's transfer receipt, which then shows **Rolled Back**.
+> - If the check fails, or the database can't record the undo, the files are put back where
+>   the fix left them instead of ending up half-undone. The emptied author folder is removed.
+
+> **beta.175** - **Audio ID works on hopeless folder names**
+> - A book in a folder like `Unknown/a7f3k2` with no tags can now be identified from its
+>   audio alone; the folder name no longer "contradicts" a correct Skaldleita match.
+> - Folders that do name a book still block an answer that doesn't fit them.
+
+> **beta.174** - **Rejecting a wrong suggestion really rejects it**
+> - The book keeps its original name instead of the suggestion you turned down.
+> - The rejected match is removed from the book's profile, so Skaldleita corrections for
+>   that other book can no longer be applied to this one.
+
+> **beta.173** - **No more false book languages**
+> - A Skaldleita match's edition language no longer sets a book's language, so an English
+>   audiobook that matched a Spanish edition is no longer counted as Spanish.
+> - Short titles need evidence before they count as another language: "Alien: Covenant
+>   Origins" is no longer Dutch, and won't trigger the multi-language sort prompt.
+
+> **beta.172** - **Private video receipts before first write**
+> - Creates or tightens the loopback video organizer's receipt database as mode 0600
+>   before SQLite initializes the ledger or accepts a request.
+> - Uses one symlink-free, private-parent, inode-bound connection path for startup,
+>   apply, and verify; substituted files, hard links, and non-regular paths are refused.
+> - Marks and validates the exact table/index schema and rejects added triggers or
+>   permissive lookalike ledgers before operation evidence can be trusted.
+
 > **beta.169** - **Jellyfin 10.11 exact video verification**
 > - Replaces Jellyfin's removed provider-ID query with a bounded scan of only the
 >   configured destination library.
@@ -125,7 +164,7 @@ Audio and text provider chains are configurable. Metadata can come from BookDB/S
 - **Drastic changes require approval** - author swaps need manual review
 - **Garbage match filtering** - rejects unrelated, placeholder, and derivative-summary matches
 - **Undo any fix** - every completed move can be reverted when both paths pass safety checks
-- **Transfer receipts** - beta.161 records and verifies source/destination/rollback inventories with SHA-256 file hashes
+- **Transfer receipts** - beta.161 records and verifies source/destination/rollback inventories with SHA-256 file hashes; beta.176 makes History Undo a verified, receipted transfer too
 - **Structure reversal detection** - catches Metro 2033/Author patterns
 - **System folders ignored** - skips `metadata`, `cache`, `@eaDir`, etc.
 

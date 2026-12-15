@@ -425,3 +425,75 @@ __all__ = [
     'is_valid_title_for_recommendation',
     'looks_like_asin',
 ]
+
+
+# Issue #319: words that start the next sentence of an audiobook intro, never a
+# name ("Read by Kate Redding. Chapter One", "... Margolin For These with Love").
+_CREDIT_WORDS = (
+    'created', 'written', 'narrated', 'read', 'performed', 'presented', 'presents',
+    'produced', 'directed', 'adapted', 'translated', 'copyright', 'published',
+    'chapter', 'prologue', 'epilogue', 'part', 'book', 'unabridged', 'abridged',
+    'introduction', 'foreword',
+)
+# Narrator cut words only count when Capitalized: run-on transcripts capitalize
+# the next sentence ("Margolin For These"), while real credits use lowercase
+# joins ("Rob Inglis with Full Cast"). Words common in genuine credits
+# (The, From, Book, Part, Read) are left out entirely.
+_NARRATOR_BLEED_WORDS = {
+    'For', 'These', 'This', 'That', 'Welcome', 'With', 'Chapter', 'Prologue', 'Epilogue',
+    'Introduction', 'Foreword', 'Copyright', 'Published', 'Produced', 'Presented',
+    'Presents', 'Created', 'Written', 'Narrated', 'Performed', 'Directed', 'Adapted',
+    'Translated', 'Unabridged', 'Abridged',
+}
+# A trailing period on these is an abbreviation, not the end of a sentence.
+_NAME_ABBREVIATIONS = {'mr', 'mrs', 'ms', 'dr', 'st', 'jr', 'sr', 'prof', 'rev', 'capt',
+                       'col', 'gen', 'sgt', 'lt', 'mt', 'ft', 'esq'}
+_TRAILING_JOINERS = {'and', '&', 'with', ','}
+_TITLE_BLEED_RE = re.compile(r'\.\s+(?:' + '|'.join(_CREDIT_WORDS) + r')\b.*$', re.IGNORECASE)
+
+
+def strip_credit_bleed(value, field):
+    """Cut transcript text that ran past the end of a narrator or title.
+
+    Skaldleita parses these from spoken intros, and a missed sentence boundary
+    glues the next words on ("Perfect Shadow. Created", "Kate Redding T"). The
+    value becomes a folder name, so trim only text that cannot belong to it.
+    """
+    if not value or not isinstance(value, str):
+        return value
+    text = value.strip()
+
+    if field == 'title':
+        return _TITLE_BLEED_RE.sub('', text).strip() or text
+
+    if field != 'narrator':
+        return text
+
+    tokens = text.split()
+    kept = []
+    for index, token in enumerate(tokens):
+        word = token.strip('.,;:!?')
+        if index > 0:
+            if word in _NARRATOR_BLEED_WORDS:
+                break
+            # An ALL-CAPS word after a normally capitalized name is the next
+            # heading ("Kate Redding TALES Prologue"). Short ones are initials
+            # or acronyms ("RC Bray", "BBC Radio") and stay.
+            if len(word) >= 4 and word.isalpha() and word.isupper() and not all(t.isupper() for t in kept):
+                break
+        kept.append(token)
+        # "Scott Brick. Chapter One": a full word (not an initial like "R.C." or
+        # an abbreviation like "Dr." / "Jr.") ending a sentence before a new one.
+        nxt = tokens[index + 1] if index + 1 < len(tokens) else ''
+        if (token.endswith('.') and len(word) >= 3 and '.' not in word
+                and word.lower() not in _NAME_ABBREVIATIONS and nxt[:1].isupper()):
+            break
+    # A trailing bare capital is a clipped word ("Kate Redding T"), unless the
+    # name would be left with a single word ("Malcolm X").
+    if len(kept) > 2 and len(kept[-1]) == 1 and kept[-1].isupper():
+        kept.pop()
+    # A cut can strand a joiner ("Stephen Fry and").
+    while len(kept) > 1 and kept[-1].strip(',').lower() in _TRAILING_JOINERS | {''}:
+        kept.pop()
+    cleaned = ' '.join(kept).rstrip('.,;: ')
+    return cleaned or text

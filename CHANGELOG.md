@@ -20,6 +20,95 @@ All notable changes to Library Manager will be documented in this file.
   and position cells are now HTML-escaped. They come from file tags and Skaldleita and were
   previously inserted as raw HTML.
 
+## [0.9.0-beta.178] - Unreleased
+
+### Fixed
+- **#322: Author/Title folders no longer pass the scan on shape alone** - `The Witcher/last
+  wish unabridged` was counted "already correct" and never queued, so tags and audio were
+  never checked. The scan now flags an author folder that starts with "The" (`The Witcher`;
+  corporate authors such as `The Great Courses` are exempt), a title that contains `abridged` or
+  `unabridged`, and an all-lowercase title (scripts without letter case, such as CJK, are
+  exempt). Flagged books are queued for identification. Nothing is renamed without the usual
+  review.
+
+## [0.9.0-beta.177] - Unreleased
+
+### Fixed
+- **#319: Transcript bleed is trimmed from Skaldleita narrator/title values** - Values parsed
+  from spoken intros could carry the next sentence into a folder name
+  (`Lasher (David Hartley Margolin For These)`, `Perfect Shadow. Created`). LM now trims, for
+  Skaldleita audio-ID results only: a title at a sentence break followed by a credit word
+  (`Created`, `Written`, `Narrated`, `Chapter`, ...), and a narrator at a sentence end, a
+  *capitalized* credit or function word (`For`, `With`, `Chapter`, ...), an ALL-CAPS heading
+  word of 4+ letters, or a trailing clipped capital. Initials, abbreviations and co-narrator
+  credits (`R.C. Bray`, `Dr. Jane Smith`, `Kate Reading, RC Bray`, `Rob Inglis with Full
+  Cast`) are left alone, and every trim is logged. This backs up the
+  server-side fix in skaldleita#190.
+
+## [0.9.0-beta.176] - Unreleased
+
+### Fixed
+- **#321: History Undo is a verified, receipted transfer** - Undo inventories what it moves
+  back with SHA-256 hashes, moves it with the same no-overwrite, boundary-checked helper
+  apply's rollback uses, and requires the restored inventory to match. The result is
+  stored as the apply receipt's `rollback` inventory and digest, and the receipt shows
+  `rolled_back`. A mismatch, an error while verifying the restored files, or a failed
+  database write puts the files back at the applied location. If the restored content
+  differs from the original source (for example tags embedded after apply), the receipt
+  says so instead of implying a byte-identical restore. The emptied author folder is
+  removed after a folder undo, and a destination folder that existed empty before apply
+  is left in place. Known gap: a hard process kill between the move and the database
+  commit is not yet reconciled at startup (#327).
+
+## [0.9.0-beta.175] - Unreleased
+
+### Fixed
+- **#317: Junk folder names no longer veto correct audio identifications** - The audio-ID
+  sanity check compared answers against the whole absolute path, so library-root words and
+  placeholders made hash-named folders (e.g. `Unknown/a7f3k2`) reject a correct Skaldleita
+  database match. Only the folder hint and the book's own folder/file name now count, and
+  placeholders (`Unknown`, `None`, `Audiobook`, ...) and digit tokens (hashes, years) are
+  ignored. Informative folders still veto mismatched answers.
+  A single distinctive word in the book's own folder is still enough to reject a wrong
+  match (`Unknown - Dune` vs *Mistborn*), and download/torrent junk words (`Downloads`,
+  `complete`, `audiobookbay`, ...) are never evidence.
+
+## [0.9.0-beta.174] - Unreleased
+
+### Fixed
+- **#320: Rejecting a fix no longer keeps the rejected identity** - Reject and Reject All
+  restore the book's pre-proposal author/title and drop the rejected identification from
+  its profile (author/title/narrator/series/year/edition, book ID, Skaldleita book ID and
+  source), so the Library shows the real name and the corrections feed cannot target the
+  book as the rejected one. Audio fingerprint, voice IDs, ripper tag and language choices
+  are kept. Button status behavior is unchanged.
+  Only a pending (unapplied) fix can be rejected; an applied fix returns an error pointing
+  to Undo, instead of renaming the book in the database while its folder keeps the new
+  name. The rejected identification's confidence and verification layers are cleared too,
+  so the book isn't treated as already verified.
+
+## [0.9.0-beta.173] - Unreleased
+
+### Fixed
+- **#318: False book languages from edition metadata and short titles** - Skaldleita's
+  audio-ID `language` (the catalog language of one matched edition) no longer becomes a
+  book's language; only Skaldleita's `detected_language` describes the audio, and the
+  edition value is kept as `edition_language`. Title language guesses now need evidence:
+  a non-preferred Latin-script language requires a function word (or, for languages without
+  a word list, a letter distinctive to it, such as Czech `ů`), so short English titles
+  are no longer tagged Dutch/Latvian/French, kept as "foreign originals", or filtered out
+  for non-English users. The four duplicated title detectors now share one implementation.
+
+## [0.9.0-beta.172] - Unreleased
+
+### Security
+- **#314: Private video receipts before first write** — The loopback video organizer
+  uses one symlink-free, private-parent, inode-bound connection path for startup,
+  apply, and verify. It creates or tightens its SQLite ledger as mode 0600 before
+  schema initialization, binds application/schema versions, validates the exact table
+  and partial-unique-index definitions, and rejects substituted files, hard links,
+  non-regular paths, added triggers/views, or permissive lookalike schemas.
+
 ## [0.9.0-beta.171] - Unreleased
 
 ### Added
