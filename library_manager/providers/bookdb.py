@@ -577,6 +577,64 @@ def sl_unavailable(reason, retry_after=None):
     return {'sl_unavailable': reason, 'retry_after': retry_after}
 
 
+# Issue #364: audio ID polls its ticket until the job finishes. SL counts every
+# poll against the key's hourly limit, so poll on a growing interval instead of
+# every 2 seconds, and stop at the first 429 instead of polling into it.
+AUDIO_POLL_INTERVALS = (3, 5, 8, 13)  # seconds; the last one repeats
+AUDIO_POLL_MAX_INTERVAL = 15
+AUDIO_POLL_FIRST_WAIT_MAX = 30
+AUDIO_POLL_MAX_ERRORS = 5  # consecutive failed polls before giving up on the ticket
+
+
+def audio_poll_waits(estimated_seconds):
+    """Yield the sleep before each poll of an audio ID ticket, without end.
+
+    The first wait follows the server's estimate (3-30 s), the rest back off
+    through AUDIO_POLL_INTERVALS and then stay at AUDIO_POLL_MAX_INTERVAL.
+    The caller stops polling at its own time limit.
+    """
+    try:
+        first = float(estimated_seconds)
+    except (TypeError, ValueError):
+        first = AUDIO_POLL_INTERVALS[0]
+    yield min(max(first, AUDIO_POLL_INTERVALS[0]), AUDIO_POLL_FIRST_WAIT_MAX)
+    yield from AUDIO_POLL_INTERVALS[1:]
+    while True:
+        yield AUDIO_POLL_MAX_INTERVAL
+
+
+def _poll_retry_after(response):
+    """Seconds Skaldleita asks us to wait before the next poll of a running job, or None.
+
+    SL sends Retry-After (2-30 s) on queued/processing polls; anything outside that
+    range is clamped so a bad header can't make LM poll every second or stall.
+    """
+    try:
+        value = float(response.headers.get('Retry-After', ''))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return min(max(value, 2.0), float(AUDIO_POLL_FIRST_WAIT_MAX))
+
+
+def _audio_rate_limited(response, what):
+    """Record a 429 from audio ID and return the rate-limit marker (#358, #364)."""
+    rl = handle_rate_limit_response(response, 'bookdb')
+    retry_secs = None
+    if rl['retry_after']:
+        try:
+            retry_secs = int(rl['retry_after'])
+            with API_RATE_LOCK:
+                current_delay = API_RATE_LIMITS['bookdb']['min_delay']
+                if retry_secs > current_delay:
+                    API_RATE_LIMITS['bookdb']['min_delay'] = float(retry_secs)
+                    logger.info(f"[SKALDLEITA] Adaptive rate limit: increased min_delay "
+                                f"from {current_delay}s to {retry_secs}s per Retry-After header")
+        except (ValueError, TypeError):
+            pass
+    logger.warning(f"[SKALDLEITA] Rate limited (429) on {what}")
+    return sl_unavailable('rate_limited', retry_secs or 300)
+
+
 def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, api_key=None):
     """
     Use Skaldleita's GPU-powered Whisper API to identify a book from audio.
@@ -678,21 +736,7 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
             # Handle 429 rate limiting specifically — record the failure and
             # adaptively increase min_delay if Retry-After header is present
             if response.status_code == 429:
-                rl = handle_rate_limit_response(response, 'bookdb')
-                retry_secs = None
-                if rl['retry_after']:
-                    try:
-                        retry_secs = int(rl['retry_after'])
-                        with API_RATE_LOCK:
-                            current_delay = API_RATE_LIMITS['bookdb']['min_delay']
-                            if retry_secs > current_delay:
-                                API_RATE_LIMITS['bookdb']['min_delay'] = float(retry_secs)
-                                logger.info(f"[SKALDLEITA] Adaptive rate limit: increased min_delay "
-                                            f"from {current_delay}s to {retry_secs}s per Retry-After header")
-                    except (ValueError, TypeError):
-                        pass
-                logger.warning("[SKALDLEITA] Rate limited (429) on audio identify")
-                return sl_unavailable('rate_limited', retry_secs or 300)
+                return _audio_rate_limited(response, 'audio identify')
 
             if handle_terminal_auth_response(response, 'SKALDLEITA AUDIO SUBMIT'):
                 return None
@@ -732,13 +776,20 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
                 # Poll for result
                 poll_url = f"{url}/api/identify_audio/{ticket_id}"
                 max_wait = 300  # 5 minutes max
-                poll_interval = 2  # Poll every 2 seconds
-                waited = 0
                 last_position = queue_position
+                failed_polls = 0
+                server_wait = None  # Retry-After from the last queued/processing poll
+                waited = 0.0
 
-                while waited < max_wait:
-                    time.sleep(poll_interval)
-                    waited += poll_interval
+                for poll_wait in audio_poll_waits(estimated_seconds):
+                    if server_wait is not None:
+                        poll_wait, server_wait = server_wait, None
+                    poll_wait = min(poll_wait, max_wait - waited)
+                    if poll_wait <= 0:
+                        logger.warning(f"[SKALDLEITA] Timed out waiting for result after {max_wait}s")
+                        return sl_unavailable('timeout')
+                    time.sleep(poll_wait)
+                    waited += poll_wait
 
                     try:
                         poll_response = requests.get(
@@ -746,8 +797,18 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
                         if handle_terminal_auth_response(
                                 poll_response, 'SKALDLEITA AUDIO POLL'):
                             return None
+                        if poll_response.status_code == 429:
+                            # Issue #364: polling into a 429 only burns more of the limit.
+                            return _audio_rate_limited(poll_response, 'audio poll')
                         if poll_response.status_code != 200:
+                            failed_polls += 1
+                            if failed_polls >= AUDIO_POLL_MAX_ERRORS:
+                                logger.warning(f"[SKALDLEITA] Poll failed {failed_polls} times in a row "
+                                               f"(last HTTP {poll_response.status_code}); giving up on this ticket")
+                                return sl_unavailable('server_error')
                             continue
+                        failed_polls = 0
+                        server_wait = _poll_retry_after(poll_response)
 
                         status_data = poll_response.json()
                         status = status_data.get('status')
@@ -787,12 +848,13 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
                             return None
 
                     except Exception as poll_err:
+                        failed_polls += 1
                         logger.debug(f"[SKALDLEITA] Poll error (will retry): {poll_err}")
+                        if failed_polls >= AUDIO_POLL_MAX_ERRORS:
+                            logger.warning(f"[SKALDLEITA] Poll failed {failed_polls} times in a row; "
+                                           "giving up on this ticket")
+                            return sl_unavailable('unreachable')
                         continue
-
-                else:
-                    logger.warning(f"[SKALDLEITA] Timed out waiting for result after {max_wait}s")
-                    return sl_unavailable('timeout')
 
             else:
                 # Old sync system - response has result directly

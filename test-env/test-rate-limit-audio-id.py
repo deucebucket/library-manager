@@ -35,8 +35,8 @@ def check(name, cond, detail=''):
         print(f'  FAIL {name} {detail}')
 
 
-def call_sl(post):
-    """Run the real identify_audio_with_bookdb with a faked HTTP submit."""
+def call_sl(post, get=None, sleeps=None):
+    """Run the real identify_audio_with_bookdb with a faked HTTP submit (and polls)."""
     with tempfile.TemporaryDirectory() as d:
         audio = Path(d) / 'fixture.mp3'
         audio.write_bytes(b'synthetic source')
@@ -48,7 +48,9 @@ def call_sl(post):
                 patch.object(bookdb.subprocess, 'run', side_effect=ffmpeg), \
                 patch.object(bookdb, 'is_voice_embedding_available', return_value=False), \
                 patch.object(bookdb, 'get_bookdb_headers', return_value={}), \
-                patch.object(bookdb.requests, 'post', side_effect=post):
+                patch.object(bookdb.requests, 'post', side_effect=post), \
+                patch.object(bookdb.requests, 'get', side_effect=get or AssertionError('unexpected poll')), \
+                patch.object(bookdb.time, 'sleep', side_effect=(sleeps.append if sleeps is not None else None)):
             return bookdb.identify_audio_with_bookdb(str(audio), bookdb_url='https://sl.example')
 
 
@@ -78,6 +80,82 @@ check('unreachable -> unreachable', r and r.get('sl_unavailable') == 'unreachabl
 r = call_sl(status(404))
 check('404 is still a plain no-answer', r is None, r)
 bookdb.API_CIRCUIT_BREAKER.clear() if hasattr(bookdb, 'API_CIRCUIT_BREAKER') else None
+
+
+def queued(eta=12):
+    def post(*a, **k):
+        return Mock(status_code=200, headers={},
+                    json=Mock(return_value={'ticket_id': 'abc', 'queue_position': 1, 'estimated_seconds': eta}))
+    return post
+
+
+def polls(*responses, calls=None):
+    """Answer each poll in turn: an int is an HTTP status, a dict is a 200 body."""
+    seq = list(responses)
+
+    def get(*a, **k):
+        if calls is not None:
+            calls.append(1)
+        item = seq.pop(0) if len(seq) > 1 else seq[0]
+        if isinstance(item, dict):
+            return Mock(status_code=200, headers={}, json=Mock(return_value=item))
+        return Mock(status_code=item, headers={'Retry-After': '1800'} if item == 429 else {},
+                    json=Mock(return_value={}))
+    return get
+
+
+print()
+print('Polling a queued ticket (#364)')
+processing = {'status': 'processing', 'queue_position': 0}
+done = {'status': 'complete', 'result': {'author': 'Greig Beck', 'title': 'Hammer of God'}}
+calls, sleeps = [], []
+r = call_sl(queued(12), polls(processing, processing, processing, done, calls=calls), sleeps)
+check('a finished job still returns its result', isinstance(r, dict) and not r.get('sl_unavailable'), r)
+check('first poll waits for the server estimate', sleeps[:1] == [12], sleeps)
+check('later polls back off instead of every 2 s', sleeps[1:4] == [5, 8, 13], sleeps)
+check('four polls for a ~40 s job (was ~20)', len(calls) == 4, calls)
+
+bookdb.API_CIRCUIT_BREAKER.clear() if hasattr(bookdb, 'API_CIRCUIT_BREAKER') else None
+calls = []
+r = call_sl(queued(), polls(processing, 429, calls=calls), [])
+check('a 429 on a poll returns rate_limited with Retry-After',
+      r == {'sl_unavailable': 'rate_limited', 'retry_after': 1800}, r)
+check('...and stops polling at once (was up to 150 more)', len(calls) == 2, len(calls))
+
+bookdb.API_CIRCUIT_BREAKER.clear() if hasattr(bookdb, 'API_CIRCUIT_BREAKER') else None
+calls = []
+r = call_sl(queued(), polls(502, calls=calls), [])
+check('repeated 5xx polls give up as server_error', r and r.get('sl_unavailable') == 'server_error', r)
+check(f'...after {bookdb.AUDIO_POLL_MAX_ERRORS} polls', len(calls) == bookdb.AUDIO_POLL_MAX_ERRORS, len(calls))
+
+calls = []
+r = call_sl(queued(), polls(502, 502, processing, 502, 502, 502, done, calls=calls), [])
+check('a good poll resets the error count', isinstance(r, dict) and not r.get('sl_unavailable'), r)
+
+def hinted(body, after):
+    return lambda *a, **k: Mock(status_code=200, headers={'Retry-After': after}, json=Mock(return_value=body))
+
+
+seq = [hinted(processing, '4'), hinted(processing, '0'), hinted(done, '')]
+sleeps = []
+r = call_sl(queued(12), lambda *a, **k: seq.pop(0)(), sleeps)
+check("a running job's Retry-After sets the next wait (clamped to >= 2 s)",
+      sleeps == [12, 4, 2], sleeps)
+
+sleeps = []
+r = call_sl(queued(), lambda *a, **k: hinted(processing, '2')(), sleeps)
+check('short server hints keep polling for the full 5 minutes, not a fixed poll count',
+      r and r.get('sl_unavailable') == 'timeout' and sum(sleeps) == 300, (r, sum(sleeps)))
+
+sleeps = []
+r = call_sl(queued(), lambda *a, **k: hinted(processing, '30')(), sleeps)
+check('server hints still give up within 5 minutes', r and r.get('sl_unavailable') == 'timeout'
+      and sum(sleeps) <= 300, (r, sum(sleeps)))
+
+calls, sleeps = [], []
+r = call_sl(queued(), polls(processing, calls=calls), sleeps)
+check('a job that never finishes times out', r and r.get('sl_unavailable') == 'timeout', r)
+check('...within 5 minutes, at most 23 polls', sum(sleeps) <= 300 and len(calls) <= 23, (sum(sleeps), len(calls)))
 
 print('Layer 1 keeps rate-limited books (temp database, fake Skaldleita)')
 tmp = tempfile.mkdtemp(prefix='lm358-')

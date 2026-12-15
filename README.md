@@ -19,6 +19,8 @@
 > **beta.194** (develop) - **Rate limits no longer cost books their audio ID**
 > - When Skaldleita says "slow down", books wait for audio identification and pick up
 >   where they stopped, instead of skipping it for good.
+>   Audio identification also checks on each upload about 4 times instead of 10-19, so a
+>   Skaldleita key's hourly limit covers several times more books.
 
 > **Release beta.192 (2026-12-15)** - **First `main` / `:latest` release since beta.157**
 > - **If you run `:latest`, update.** Since August, Skaldleita only accepts Library Manager
