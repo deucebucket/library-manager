@@ -745,6 +745,7 @@ def restore_tags_from_sidecar(
         # Check if sidecar exists
         if not sidecar_path.exists():
             result['error'] = f"No sidecar backup found at {sidecar_path}"
+            result['no_sidecar'] = True
             logger.debug(result['error'])
             # Not a failure - just nothing to restore
             result['success'] = True

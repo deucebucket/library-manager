@@ -2,6 +2,24 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.179] - Unreleased
+
+### Fixed
+- **#323: Edit buttons broke on titles with an apostrophe** - History, Queue and Library built
+  their Edit/Organize `onclick` handlers by wrapping HTML-escaped text in `'...'`. Browsers
+  decode the attribute before running it, so a title like *Ender's Game* became a JavaScript
+  syntax error and the button did nothing. Values are now passed as JSON (`tojson`, or the
+  new `jsArg()` helper in `common.js`).
+- **#323: Missing authors show as "Unknown author"** instead of a literal `None` in History
+  and in the Undo message. The Queue Edit dialog no longer pre-fills the author as `None`.
+- **#323: Icon-only buttons have accessible names** - History, Queue and Library icon
+  buttons now have an `aria-label` matching their tooltip.
+- **#323: No confusing tag note on Undo** - Undo no longer reports "No sidecar backup found"
+  when LM never rewrote the tags.
+- **#323: Dashboard activity shows series position `4`** instead of `B4`, and the narrator
+  and position cells are now HTML-escaped. They come from file tags and Skaldleita and were
+  previously inserted as raw HTML.
+
 ## [0.9.0-beta.178] - Unreleased
 
 ### Fixed

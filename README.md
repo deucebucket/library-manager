@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.178--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.179--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,11 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.179** - **UI fixes from end-to-end testing**
+> - Edit buttons work for titles with an apostrophe (*Ender's Game*).
+> - "Unknown author" instead of `None`; icon buttons are labelled for screen readers.
+> - The dashboard shows series position `4` instead of `B4` and escapes tag text.
 
 > **beta.178** - **Series folders aren't mistaken for authors**
 > - A folder like `The Witcher/last wish unabridged` is now checked instead of being treated
