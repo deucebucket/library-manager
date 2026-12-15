@@ -6496,7 +6496,8 @@ def apply_fix(history_id):
     fix_lang = _extract_detected_language(book_row['profile']) if book_row else None
     fix_languages = _extract_languages(book_row['profile']) if book_row else []
     if not fix_lang and fix_title:
-        fix_lang = detect_title_language(fix_title)
+        fix_lang = detect_title_language(
+            fix_title, load_config().get('preferred_language', 'en'))
     audible_url = _build_audible_url(metadata_book_id, fix_lang)
 
     # Get new_path - compute from metadata if None

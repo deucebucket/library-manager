@@ -45,13 +45,25 @@ def _has_non_latin_letters(text):
     return any(ch.isalpha() and ord(ch) > 0x024F for ch in text)
 
 
+# Letters that occur in one Latin-script language (or a close pair) and almost
+# never in English titles. Generic accents like é/ü are NOT evidence on their
+# own: langdetect calls "Pokémon Adventures" Czech.
+_DISTINCTIVE_LETTERS = {
+    'cs': 'ěřů', 'sk': 'ľĺŕô', 'ro': 'ășțşţ', 'tr': 'ğış', 'hu': 'őű', 'et': 'õ',
+    'lv': 'āēīūķļņģ', 'lt': 'ėįų', 'hr': 'đć', 'sl': 'č', 'is': 'ðþ', 'fo': 'ð',
+    'vi': 'ơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ', 'ca': 'ŀ',
+    'cy': 'ŵŷ', 'mt': 'ħġż', 'sq': 'ë',
+}
+
+
 def detect_title_language(text, preferred_language=None):
     """Return a title's language code, or None when the guess lacks evidence.
 
     - The user's preferred language is accepted as-is.
     - Script-distinct languages (Cyrillic, Greek, CJK, ...) are trusted: the
       script itself is the evidence.
-    - Any other Latin-script guess needs one of its function words in the title.
+    - Any other Latin-script guess needs one of its function words in the title,
+      or (for languages without a function-word list) a letter distinctive to it.
     """
     if not text or len(text) < 3:
         return None
@@ -70,6 +82,9 @@ def detect_title_language(text, preferred_language=None):
         return detected
     function_words = _TITLE_FUNCTION_WORDS.get(detected)
     if function_words and set(re.findall(r"[^\W\d_]+", text.lower())) & function_words:
+        return detected
+    distinctive = _DISTINCTIVE_LETTERS.get(detected)
+    if distinctive and any(ch in distinctive for ch in text.lower()):
         return detected
     logger.debug(f"[LANG] Ignoring title language guess '{detected}' without evidence for {text!r}")
     return None

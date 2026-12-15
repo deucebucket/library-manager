@@ -58,6 +58,22 @@ check("Cyrillic title passes the gate", lang not in (None, 'en'), f"got: {lang}"
 lang = _detect_title_language("ノルウェイの森", preferred_language='en')
 check("Japanese title -> ja", lang == 'ja', f"got: {lang}")
 
+# Review of #324: languages without a function-word list still pass on
+# letters distinctive to them; generic accents are not evidence.
+for title, expected in [("Pán prstenů", 'cs'), ("Stăpânul inelelor", 'ro')]:
+    lang = _detect_title_language(title, preferred_language='en')
+    check(f"{title!r} -> {expected} (distinctive letters)", lang == expected, f"got: {lang}")
+for title in ["Pokémon Adventures", "Café Society"]:
+    lang = _detect_title_language(title, preferred_language='en')
+    check(f"{title!r}: a generic accent is not foreign evidence", lang in (None, 'en'), f"got: {lang}")
+
+# Apply-fix path passes the user's preferred language like every other caller.
+import inspect  # noqa: E402
+import app as app_module  # noqa: E402
+apply_source = inspect.getsource(app_module.apply_fix)
+check("apply_fix title detection passes preferred_language",
+      "detect_title_language(\n            fix_title, load_config().get('preferred_language', 'en'))" in apply_source)
+
 # The preferred language is accepted without function-word proof.
 lang = _detect_title_language("Lasher", preferred_language='en')
 check("'Lasher' with preferred en -> en", lang == 'en', f"got: {lang}")
