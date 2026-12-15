@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
 from library_manager.config import use_skaldleita_for_audio
+from library_manager.utils.audio import natural_sort_key
 from library_manager.database import insert_history_entry, get_series_language_override
 from library_manager.utils.skaldleita_identity import skaldleita_identity
 from library_manager.utils.path_safety import ISO_639_2_TO_1
@@ -147,6 +148,30 @@ def _resolve_metadata_language(
     return None
 
 logger = logging.getLogger(__name__)
+
+
+INTRO_EXT_PRIORITY = ['.m4b', '.mp3', '.m4a', '.flac', '.ogg']
+
+
+def pick_intro_audio_file(book_path) -> Optional[Path]:
+    """Return the audio file that holds the book's opening (the narrator's intro).
+
+    Issue #350: this used Path.glob()[0], which is directory order (effectively
+    random), so a multi-file book sent a random chapter to identification.
+    Now: the preferred extension first (a single .m4b beats loose .mp3 samples),
+    then the natural-sorted first name ("Part 2" before "Part 10"). Extensions
+    match in any case (".Mp3" exists in real libraries). Returns None for a
+    file path or a folder without audio.
+    """
+    try:
+        candidates = [p for p in Path(book_path).iterdir()
+                      if p.is_file() and p.suffix.lower() in INTRO_EXT_PRIORITY]
+    except (NotADirectoryError, FileNotFoundError, PermissionError):
+        return None
+    if not candidates:
+        return None
+    return min(candidates, key=lambda p: (INTRO_EXT_PRIORITY.index(p.suffix.lower()),
+                                          natural_sort_key(p)))
 
 # Voice ID integration - lazy imported to avoid startup penalty
 _voice_id_available = None
@@ -525,13 +550,7 @@ def process_layer_1_audio(
                 "Identifying via audio intro..."
             )
 
-        # Find first audio file
-        audio_file = None
-        for ext in ['.m4b', '.mp3', '.m4a', '.flac', '.ogg']:
-            files = list(Path(book_path).glob(f'*{ext}'))
-            if files:
-                audio_file = files[0]
-                break
+        audio_file = pick_intro_audio_file(book_path)
 
         if not audio_file:
             # No audio file - this is likely an ebook. Try to identify from filename + Skaldleita

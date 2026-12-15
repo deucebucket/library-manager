@@ -2,6 +2,22 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.192] - Unreleased
+
+### Fixed
+- **#350: Audio identification samples the book's opening, not a random chapter** - Layer 1
+  picked the file to send for identification with an unsorted glob, which returns files in
+  directory order (effectively random). For a multi-file book (`Part 1…Part 67`, `track01…`,
+  `001…`) it usually sent a mid-book chapter, so the narrator's "*Title*, by *Author*" intro was
+  never heard. It now takes the natural-sorted first file ("Part 2" before "Part 10"), still
+  preferring a single `.m4b`, and matches extensions in any case (`.Mp3`). In a 40-book test
+  library built from real books with every tag and name stripped, 8 of the 11 multi-file books
+  had been sampled from the wrong file. Present since beta.92.
+- **#350: Folders with `[brackets]` in the name are no longer skipped** - The shared
+  first-audio-file helper used `glob.glob()`, which reads `[...]` as a pattern, so folders such as
+  `[audiobookbay] …` or `… [Ungekürzt]` found no audio. File validation, audio-credits analysis
+  and content analysis silently skipped them. The folder is now listed directly.
+
 ## [0.9.0-beta.189] - Unreleased
 
 ### Fixed

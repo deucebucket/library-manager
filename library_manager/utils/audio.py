@@ -1,7 +1,6 @@
 """Audio file utilities for sample extraction and discovery."""
 import os
 import re
-import glob
 import subprocess
 import sys
 import tempfile
@@ -54,23 +53,27 @@ def get_first_audio_file(folder_path):
     Audiobook credits (title/author/narrator) are typically announced in the
     first 30-60 seconds of the first file.
     """
-    # Get all audio files
-    audio_extensions = ['*.mp3', '*.m4b', '*.m4a', '*.flac', '*.ogg', '*.opus']
-    audio_files = []
-    for ext in audio_extensions:
-        audio_files.extend(glob.glob(os.path.join(folder_path, ext)))
-        audio_files.extend(glob.glob(os.path.join(folder_path, ext.upper())))
+    # Issue #350: list the folder instead of glob.glob(). A folder name with
+    # [brackets] ("[audiobookbay] ...", "... [Ungekuerzt]") is a glob pattern,
+    # so glob found nothing there.
+    audio_extensions = {'.mp3', '.m4b', '.m4a', '.flac', '.ogg', '.opus'}
+    try:
+        audio_files = [entry.path for entry in os.scandir(folder_path)
+                       if entry.is_file() and os.path.splitext(entry.name)[1].lower() in audio_extensions]
+    except OSError:
+        return None
 
     if not audio_files:
         return None
 
-    # Sort naturally (so "2" comes before "10")
-    def natural_sort_key(s):
-        return [int(text) if text.isdigit() else text.lower()
-                for text in re.split('([0-9]+)', os.path.basename(s))]
-
     audio_files.sort(key=natural_sort_key)
     return audio_files[0]
+
+
+def natural_sort_key(path):
+    """Sort key so "Part 2" comes before "Part 10" (case-insensitive, by file name)."""
+    return [int(text) if text.isdigit() else text.lower()
+            for text in re.split('([0-9]+)', os.path.basename(str(path)))]
 
 
 def extract_audio_sample(audio_file, duration_seconds=90, output_format='mp3'):
