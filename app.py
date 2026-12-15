@@ -137,6 +137,7 @@ from library_manager.file_transactions import (
     build_file_inventory,
     inventories_match,
     inventory_digest,
+    load_inventory,
     recover_interrupted_apply_fixes,
     rollback_filesystem_move,
     store_inventory,
@@ -919,24 +920,19 @@ def send_error_report_email(reports: list, user_message: str = None) -> dict:
 
 # ============== LANGUAGE DETECTION ==============
 
-def detect_title_language(text):
+def detect_title_language(text, preferred_language=None):
     """
-    Detect the language of a title/text using langdetect.
-    Returns ISO 639-1 language code or 'en' as fallback.
-    """
-    if not text or len(text.strip()) < 3:
-        return 'en'  # Too short to detect
+    Detect the language of a title using langdetect, gated on evidence.
+    Returns an ISO 639-1 code, or 'en' when the guess is unsupported.
 
-    try:
-        from langdetect import detect, DetectorFactory
-        # Make detection deterministic
-        DetectorFactory.seed = 0
-        detected = detect(text)
-        logger.debug(f"Detected language '{detected}' for text: {text}")
-        return detected
-    except Exception as e:
-        logger.debug(f"Language detection failed for '{text}': {e}")
-        return 'en'  # Default to English on failure
+    Issue #318: short Latin-script titles are confidently misdetected
+    ("Alien: Covenant Origins" -> nl), so a non-preferred language needs
+    function-word evidence; see library_manager.utils.title_language.
+    """
+    from library_manager.utils.title_language import detect_title_language as _gated_title_language
+    detected = _gated_title_language(text, preferred_language)
+    logger.debug(f"Detected language '{detected}' for text: {text}")
+    return detected or 'en'
 
 
 def should_preserve_original_title(original_title, suggested_title, config):
@@ -959,11 +955,11 @@ def should_preserve_original_title(original_title, suggested_title, config):
         return False
 
     # Detect language of original title
-    original_lang = detect_title_language(original_title)
-    suggested_lang = detect_title_language(suggested_title)
-
     # Get user's preferred language
     preferred_lang = config.get('preferred_language', 'en')
+
+    original_lang = detect_title_language(original_title, preferred_lang)
+    suggested_lang = detect_title_language(suggested_title, preferred_lang)
 
     # If original is in user's preferred language but suggestion is in English,
     # preserve the original (user wants German, original is German, don't replace with English)
@@ -1481,7 +1477,7 @@ def gather_all_api_candidates(title, author=None, config=None):
     if config and config.get('strict_language_matching', True) and preferred_lang != 'en':
         filtered_candidates = []
         for c in unique_candidates:
-            title_lang = detect_title_language(c.get('title', ''))
+            title_lang = detect_title_language(c.get('title', ''), preferred_lang)
             # Accept if language matches preference OR if detection is uncertain (short titles, mixed content)
             if title_lang == preferred_lang or title_lang == 'en':
                 # Accept English as fallback since many databases only have English metadata
@@ -3871,7 +3867,7 @@ Only invent nothing. Return null rather than guess."""
             # Issue #81: Strict language matching - reject cross-language AI results
             preferred_lang = config.get('preferred_language', 'en') if config else 'en'
             if config and config.get('strict_language_matching', True) and preferred_lang != 'en':
-                result_lang = detect_title_language(ai_result.get('title', ''))
+                result_lang = detect_title_language(ai_result.get('title', ''), preferred_lang)
                 # Reject if result is clearly in a different non-English language
                 if result_lang not in (preferred_lang, 'en'):
                     logger.warning(f"AI returned {result_lang} result, user prefers {preferred_lang}: {ai_result.get('title')}")
@@ -6501,7 +6497,8 @@ def apply_fix(history_id):
     fix_lang = _extract_detected_language(book_row['profile']) if book_row else None
     fix_languages = _extract_languages(book_row['profile']) if book_row else []
     if not fix_lang and fix_title:
-        fix_lang = detect_title_language(fix_title)
+        fix_lang = detect_title_language(
+            fix_title, load_config().get('preferred_language', 'en'))
     audible_url = _build_audible_url(metadata_book_id, fix_lang)
 
     # Get new_path - compute from metadata if None
@@ -9221,6 +9218,42 @@ def api_presort_receipt(operation_id):
         return jsonify({'success': False, 'error': 'Pre-sort receipt not found'}), 404
     return jsonify({'success': True, **receipt})
 
+# Issue #320: profile keys that describe *which book* a proposal identified. A
+# rejected proposal must not leave them behind: the book would keep the wrong
+# name, and the corrections feed matches books by skaldleita_book_id. Keys that
+# describe the recording (fingerprint, voice IDs, ripper) or user/audio language
+# choices are kept.
+REJECTED_IDENTITY_PROFILE_KEYS = (
+    'author', 'title', 'narrator', 'series', 'series_num', 'year', 'edition', 'variant',
+    'book_id', 'skaldleita_book_id', 'skaldleita_source_url', 'version_id',
+    # The verdict about the rejected identity must go with it, or the deep
+    # re-verify pass still treats the book as already verified at high confidence.
+    'overall_confidence', 'verification_layers_used', 'issues', 'needs_attention',
+)
+
+
+def _discard_rejected_identity(c, history_row):
+    """Restore a book's pre-proposal name and drop the rejected identification."""
+    book_id = history_row['book_id']
+    c.execute('SELECT profile FROM books WHERE id = ?', (book_id,))
+    book = c.fetchone()
+    if not book:
+        return
+    profile_json = book['profile']
+    if profile_json:
+        try:
+            profile = json.loads(profile_json)
+        except (TypeError, ValueError):
+            profile = None
+        if isinstance(profile, dict):
+            for key in REJECTED_IDENTITY_PROFILE_KEYS:
+                profile.pop(key, None)
+            profile_json = json.dumps(profile)
+    c.execute('''UPDATE books SET current_author = ?, current_title = ?, profile = ?, confidence = 0
+                 WHERE id = ?''',
+              (history_row['old_author'], history_row['old_title'], profile_json, book_id))
+
+
 @app.route('/api/reject_fix/<int:history_id>', methods=['POST'])
 def api_reject_fix(history_id):
     """Reject a pending fix - delete it and mark book as OK."""
@@ -9228,16 +9261,24 @@ def api_reject_fix(history_id):
     c = conn.cursor()
 
     # Get the history entry
-    c.execute('SELECT book_id FROM history WHERE id = ?', (history_id,))
+    c.execute('SELECT book_id, old_author, old_title, status FROM history WHERE id = ?', (history_id,))
     row = c.fetchone()
     if not row:
         conn.close()
         return jsonify({'success': False, 'error': 'Fix not found'})
+    if row['status'] != 'pending_fix':
+        # Only an unapplied proposal can be rejected. An applied fix is undone
+        # (which moves the files back); rejecting it would rename the book in the
+        # database while the folder keeps the new name, and drop its receipt row.
+        conn.close()
+        return jsonify({'success': False,
+                        'error': f"Only pending fixes can be rejected (this one is '{row['status']}'); use Undo"}), 409
 
     book_id = row['book_id']
+    _discard_rejected_identity(c, row)
 
     # Delete the history entry
-    c.execute('DELETE FROM history WHERE id = ?', (history_id,))
+    c.execute("DELETE FROM history WHERE id = ? AND status = 'pending_fix'", (history_id,))
 
     # Mark book as verified/OK so it doesn't get re-queued
     c.execute("UPDATE books SET status = 'verified' WHERE id = ?", (book_id,))
@@ -9315,6 +9356,10 @@ def api_reject_all_pending():
     if count == 0:
         conn.close()
         return jsonify({'success': True, 'message': 'No pending fixes to reject', 'rejected': 0})
+
+    c.execute("SELECT book_id, old_author, old_title FROM history WHERE status = 'pending_fix'")
+    for row in c.fetchall():
+        _discard_rejected_identity(c, row)
 
     # Reset books to pending status (NOT verified - user just rejected the proposed fix)
     # Reset verification_layer so they can be re-processed if desired
@@ -9581,7 +9626,6 @@ def api_undo_all_drastic():
 @app.route('/api/undo/<int:history_id>', methods=['POST'])
 def api_undo(history_id):
     """Undo a fix - rename folder back to original name and restore original tags."""
-    import shutil
     from audio_tagging import restore_tags_from_sidecar
 
     conn = get_db()
@@ -9601,7 +9645,7 @@ def api_undo(history_id):
     # Apply-fix receipts retain the exact object that moved. This matters for a
     # loose audiobook: books.path/history.new_path point at its containing book
     # folder, while undo must move only the original file back.
-    c.execute('''SELECT source_path, destination_path
+    c.execute('''SELECT id, source_path, destination_path, destination_existed
                  FROM file_operations
                  WHERE history_id = ? AND operation_type = 'apply_fix'
                        AND status = 'committed'
@@ -9710,34 +9754,91 @@ def api_undo(history_id):
             logger.warning(f"Could not restore tags during undo: {tag_err}")
             tags_message = " (Tags could not be restored)"
 
-        # Ensure parent directory exists (may have been cleaned up)
-        Path(old_path).parent.mkdir(parents=True, exist_ok=True)
+        # Issue #321: undo is a verified transfer, like apply. Inventory what is
+        # being moved back, move it with the same no-overwrite, boundary-checked
+        # helper apply's rollback uses (which also removes emptied author
+        # folders), then require the restored inventory to match exactly.
+        undo_roots = list(library_paths)
+        if watch_folder:
+            undo_roots.append(watch_resolved)
+        if watch_output_folder:
+            undo_roots.append(watch_out_resolved)
+        # Tags (if any) were restored above and can't be re-embedded, so every
+        # failure below says so instead of claiming the files are unchanged.
+        tags_note = "; the original tags were already restored" if tags_restored else ""
+        recreate_empty = bool(apply_receipt and apply_receipt['destination_existed'])
+        moving_inventory = build_file_inventory(new_path, undo_roots)
+        moved_back, move_detail = rollback_filesystem_move(old_path, new_path, undo_roots)
+        if not moved_back:
+            conn.close()
+            logger.error(f"Undo refused for history {history_id}: {move_detail}")
+            return jsonify({'success': False, 'error': f'Undo refused: {move_detail}{tags_note}'}), 409
 
-        # Rename back to original
-        shutil.move(new_path, old_path)
-        logger.info(f"Undo: Renamed '{new_path}' back to '{old_path}'")
+        def _reverse_undo(reason):
+            """Put the files back at the applied location and report honestly."""
+            back_ok, back_detail = rollback_filesystem_move(
+                new_path, old_path, undo_roots, recreate_empty_destination=False)
+            error = reason
+            if back_ok:
+                error += f"; the files were moved back to the applied location{tags_note}"
+            else:
+                error += f". MANUAL RECOVERY REQUIRED: source={old_path}; destination={new_path} ({back_detail})"
+            conn.close()
+            logger.error(f"Undo for history {history_id}: {error}")
+            return jsonify({'success': False, 'error': error}), 500
 
-        # Clean up empty parent folder if we moved a file
-        if new_path_obj.is_file():
+        try:
+            restored_inventory = build_file_inventory(old_path, undo_roots)
+        except Exception as inventory_error:
+            return _reverse_undo(f"Undo could not verify the restored files ({inventory_error})")
+        if not inventories_match(moving_inventory, restored_inventory):
+            return _reverse_undo("Undo verification failed: restored files did not match what was moved")
+        if recreate_empty and not os.path.exists(new_path):
+            # Apply moved into a folder that already existed empty; leave it as found.
             try:
-                parent = new_path_obj.parent
-                if parent.exists() and not any(parent.iterdir()):
-                    parent.rmdir()
-                    logger.info(f"Undo: Removed empty folder {parent}")
-            except OSError:
+                os.makedirs(new_path, exist_ok=True)
+            except OSError as e:
+                logger.warning(f"Undo: could not recreate pre-existing empty folder {new_path}: {e}")
+        logger.info(f"Undo: Renamed '{new_path}' back to '{old_path}' (inventory verified)")
+
+        # The receipt, history and book rows are one transaction. If it fails,
+        # the files go back to the applied location so disk and database agree.
+        try:
+            if apply_receipt:
+                apply_source_inventory = load_inventory(c, apply_receipt['id'], 'source')
+                store_inventory(c, apply_receipt['id'], 'rollback', restored_inventory,
+                                expected=apply_source_inventory)
+                # The move back is verified either way. If the content differs from
+                # the original source (tags written after apply, or edited since),
+                # say so on the receipt rather than implying a byte-identical restore.
+                if not inventories_match(apply_source_inventory, restored_inventory):
+                    receipt_note = ('Restored files differ from the original source inventory '
+                                    '(content changed after apply, e.g. embedded tags)')
+                    tags_message += f" Note: {receipt_note.lower()}."
+                else:
+                    receipt_note = None
+                c.execute('''UPDATE file_operations
+                             SET status = 'rolled_back', rollback_digest = ?, error_message = ?,
+                                 updated_at = CURRENT_TIMESTAMP
+                             WHERE id = ?''', (inventory_digest(restored_inventory), receipt_note,
+                                               apply_receipt['id']))
+
+            # Update history record
+            c.execute('''UPDATE history SET status = 'undone', error_message = ?
+                         WHERE id = ?''', (f'Manually undone by user{tags_message}', history_id))
+
+            # Update book record back to original - use 'protected' status so deep rescan won't re-queue
+            c.execute('''UPDATE books SET
+                         current_author = ?, current_title = ?, path = ?, status = 'protected'
+                         WHERE id = ?''',
+                      (record['old_author'], record['old_title'], old_path, record['book_id']))
+            conn.commit()
+        except Exception as db_error:
+            try:
+                conn.rollback()
+            except Exception:
                 pass
-
-        # Update history record
-        c.execute('''UPDATE history SET status = 'undone', error_message = ?
-                     WHERE id = ?''', (f'Manually undone by user{tags_message}', history_id))
-
-        # Update book record back to original - use 'protected' status so deep rescan won't re-queue
-        c.execute('''UPDATE books SET
-                     current_author = ?, current_title = ?, path = ?, status = 'protected'
-                     WHERE id = ?''',
-                  (record['old_author'], record['old_title'], old_path, record['book_id']))
-
-        conn.commit()
+            return _reverse_undo(f"Undo could not be recorded ({db_error})")
         conn.close()
 
         return jsonify({
@@ -13166,7 +13267,7 @@ def api_manual_match():
                 lib_path = old_p.parent.parent
 
         # Detect language from title for multi-language naming
-        lang_code = detect_title_language(new_title) if new_title else None
+        lang_code = detect_title_language(new_title, config.get('preferred_language', 'en')) if new_title else None
 
         # Issue #294: ASIN for the {asin} template variable - prefer the
         # selected BookDB result, fall back to the persisted profile
@@ -13351,7 +13452,7 @@ def api_edit_book():
                     lib_path = old_p.parent.parent
 
         # Detect language from title for multi-language naming
-        lang_code = detect_title_language(new_title) if new_title else None
+        lang_code = detect_title_language(new_title, config.get('preferred_language', 'en')) if new_title else None
 
         # Issue #294: ASIN for the {asin} template variable - prefer the
         # selected BookDB result, fall back to the persisted profile

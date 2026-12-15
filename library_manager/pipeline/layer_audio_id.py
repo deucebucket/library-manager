@@ -24,23 +24,12 @@ from library_manager.config import use_skaldleita_for_audio
 from library_manager.database import insert_history_entry, get_series_language_override
 from library_manager.utils.skaldleita_identity import skaldleita_identity
 from library_manager.utils.path_safety import ISO_639_2_TO_1
+from library_manager.utils.title_language import detect_title_language as _detect_title_language
 from library_manager.utils.validation import (
     is_garbage_author_match, is_placeholder_author,
     is_valid_author_for_recommendation, is_valid_title_for_recommendation
 )
 from library_manager.worker import set_current_provider, set_api_latency, set_confidence
-
-# Language detection for multi-language naming
-def _detect_title_language(text):
-    """Detect language from title text."""
-    if not text or len(text) < 3:
-        return None
-    try:
-        from langdetect import detect, DetectorFactory
-        DetectorFactory.seed = 0
-        return detect(text)
-    except Exception:
-        return None
 
 
 def _normalize_language_code(language_code):
@@ -116,7 +105,7 @@ def _resolve_metadata_language(
                 return audio_language
 
     if title:
-        return _detect_title_language(title)
+        return _detect_title_language(title, (config or {}).get('preferred_language', 'en'))
 
     return None
 
@@ -206,6 +195,16 @@ def _store_voice_and_identify_narrator(
         return None
 
 
+# Words that appear in folder names without saying which book it is.
+_NO_IDENTITY_PATH_WORDS = {
+    'unknown', 'none', 'null', 'audiobook', 'audiobooks', 'audio', 'book', 'books',
+    'unabridged', 'abridged', 'various', 'author', 'authors', 'title', 'untitled',
+    'part', 'disc', 'chapter', 'track', 'tracks', 'new', 'unsorted', 'misc',
+    'download', 'downloads', 'torrent', 'torrents', 'complete', 'completed', 'collection',
+    'ripped', 'library', 'media', 'files', 'folder', 'temp', 'incoming', 'sorted', 'audiobookbay',
+}
+
+
 def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: str) -> Dict:
     """
     Sanity check: Compare AI result against path/folder information.
@@ -223,8 +222,11 @@ def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: 
     ai_author = (result.get('author') or '').lower()
     ai_title = (result.get('title') or '').lower()
 
-    # Extract path components for comparison
-    path_parts = book_path.lower() if book_path else folder_hint.lower()
+    # Issue #317: Only the book's own folder/file name and the folder hint are
+    # evidence. The rest of an absolute path (library root, mount points) is not
+    # about this book, and words from it made hash-named folders like
+    # "Unknown/a7f3k2" veto correct Skaldleita database matches.
+    path_parts = Path(book_path).name.lower() if book_path else ''
     hint_parts = folder_hint.lower()
 
     # Clean up - remove common noise
@@ -239,14 +241,19 @@ def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: 
     ai_author_words = clean_text(ai_author)
     ai_title_words = clean_text(ai_title)
 
-    # Check if ANY significant word from AI matches path/hint
+    # Check if ANY significant word from AI matches path/hint. Placeholders
+    # ("Unknown", a None author) and tokens with digits (hashes, years,
+    # part numbers) carry no identity, so they can't contradict an answer.
     significant_ai_words = {w for w in (ai_author_words | ai_title_words) if len(w) > 3}
-    path_hint_words = {w for w in (path_words | hint_words) if len(w) > 3}
+    path_hint_words = {w for w in (path_words | hint_words)
+                       if len(w) > 3 and w not in _NO_IDENTITY_PATH_WORDS and not any(ch.isdigit() for ch in w)}
 
     overlap = significant_ai_words & path_hint_words
 
     # If no overlap at all and we have significant words from both, this is suspicious
-    if len(significant_ai_words) >= 2 and len(path_hint_words) >= 2 and not overlap:
+    # One distinctive word is enough to contradict an answer ("Unknown - Dune" vs
+    # Mistborn): placeholders and junk are already filtered out above (#326 review).
+    if len(significant_ai_words) >= 2 and path_hint_words and not overlap:
         logger.warning(f"[SANITY CHECK] AI result has NO overlap with path info!")
         logger.warning(f"  AI: {result.get('author')} - {result.get('title')}")
         logger.warning(f"  Path hint: {folder_hint}")

@@ -487,6 +487,85 @@ def search_bookdb(title, author=None, api_key=None, retry_count=0, bookdb_url=No
         return None
 
 
+def _map_identify_audio_result(data, url):
+    """Map a completed Skaldleita identify_audio payload to an LM result.
+
+    Returns the identification dict, a transcript-only dict for AI fallback,
+    or None.
+    """
+    transcript = data.get('transcript') or ''
+    matched_books = data.get('matched_books') or []
+    logger.info(f"[SKALDLEITA] Result received - transcript: {len(transcript)} chars, matches: {len(matched_books)}")
+
+    if data.get('error'):
+        logger.warning(f"[SKALDLEITA] API error: {data['error']}")
+        return None
+
+    # Use the top match for author/title/series. ASIN is extracted
+    # independently from the matched_books list because Skaldleita may
+    # return several editions (common with OpenLibrary/audible data).
+    best_match = matched_books[0] if matched_books else None
+
+    # Phase 2: Capture source and requeue_suggested from SL response
+    sl_source = data.get('source', 'audio')  # 'database', 'audio', or 'live_scrape'
+    requeue_suggested = data.get('requeue_suggested', False)
+
+    # Map sl_source to differentiated source names for trust weighting
+    # database = verified DB match (highest), audio = Whisper only, live_scrape = web scraping
+    source_map = {
+        'database': 'bookdb_audio',
+        'audio': 'bookdb_transcript',
+        'live_scrape': 'bookdb_scrape',
+    }
+    mapped_source = source_map.get(sl_source, 'bookdb_audio')
+
+    # Issue #273/#274: Preserve ASIN from Skaldleita response.
+    asin = (data.get('asin')
+            or _first_book_field(matched_books, 'asin', 'audible_asin')
+            or (best_match.get('asin') if best_match else None)
+            or (best_match.get('audible_asin') if best_match else None))
+    book_id = data.get('book_id') or (best_match.get('id') if best_match else None)
+    # Issue #318: Skaldleita's 'language' is the catalog language of one matched
+    # edition (Lasher matched a Spanish edition first), not what the audio is
+    # spoken in. Only 'detected_language' describes the audio; keep the edition
+    # value for reference but never let it drive naming or language prompts.
+    detected_language = data.get('detected_language') or None
+    edition_language = (data.get('language')
+                        or _first_book_field(matched_books, 'language'))
+
+    result = {
+        'author': data.get('author') or (best_match.get('author_name') if best_match else None),
+        'title': data.get('title') or (best_match.get('title') if best_match else None),
+        'narrator': data.get('narrator'),
+        'series': best_match.get('series_name') if best_match else None,
+        'series_num': best_match.get('series_position') if best_match else None,
+        'book_id': book_id,
+        'asin': asin,
+        'language': detected_language,
+        'detected_language': detected_language,
+        'edition_language': edition_language,
+        'source': mapped_source,
+        'sl_source': sl_source,  # Where SL got the data: 'database', 'audio', or 'live_scrape'
+        'requeue_suggested': requeue_suggested,  # True if LM should retry later
+        'confidence': 'high' if best_match or sl_source == 'database' else 'medium',
+        'transcript': transcript[:500],
+    }
+    result = _sanitize_api_response(result, context='SKALDLEITA')
+    result.update(provider_skaldleita_identity(data, url))
+
+    if result['author'] and result['title']:
+        logger.info(f"[SKALDLEITA] Identified: {result['author']} - {result['title']}" +
+                    (f" ({result['series']} #{result['series_num']})" if result.get('series') else ""))
+        return result
+
+    if transcript:
+        logger.info(f"[SKALDLEITA] No match but got transcript ({len(transcript)} chars) - returning for AI fallback")
+        return {'transcript': transcript, 'source': mapped_source}
+
+    logger.warning("[SKALDLEITA] No identification and no transcript returned")
+    return None
+
+
 def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, api_key=None):
     """
     Use Skaldleita's GPU-powered Whisper API to identify a book from audio.
@@ -721,73 +800,7 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
                     return None
 
             # Process result (same for both systems)
-            transcript = data.get('transcript') or ''
-            matched_books = data.get('matched_books') or []
-            logger.info(f"[SKALDLEITA] Result received - transcript: {len(transcript)} chars, matches: {len(matched_books)}")
-
-            if data.get('error'):
-                logger.warning(f"[SKALDLEITA] API error: {data['error']}")
-                return None
-
-            # Use the top match for author/title/series. ASIN and language are
-            # extracted independently from the matched_books list so we can pick
-            # an ASIN from one record and a language from another when Skaldleita
-            # returns multiple editions (common with OpenLibrary/audible data).
-            best_match = matched_books[0] if matched_books else None
-
-            # Phase 2: Capture source and requeue_suggested from SL response
-            sl_source = data.get('source', 'audio')  # 'database', 'audio', or 'live_scrape'
-            requeue_suggested = data.get('requeue_suggested', False)
-
-            # Map sl_source to differentiated source names for trust weighting
-            # database = verified DB match (highest), audio = Whisper only, live_scrape = web scraping
-            source_map = {
-                'database': 'bookdb_audio',
-                'audio': 'bookdb_transcript',
-                'live_scrape': 'bookdb_scrape',
-            }
-            mapped_source = source_map.get(sl_source, 'bookdb_audio')
-
-            # Issue #273/#274: Preserve ASIN and language from Skaldleita response.
-            # Skaldleita may spread these across several matched_books entries.
-            asin = (data.get('asin')
-                    or _first_book_field(matched_books, 'asin', 'audible_asin')
-                    or (best_match.get('asin') if best_match else None)
-                    or (best_match.get('audible_asin') if best_match else None))
-            book_id = data.get('book_id') or (best_match.get('id') if best_match else None)
-            language = (data.get('language')
-                        or _first_book_field(matched_books, 'language')
-                        or (best_match.get('language') if best_match else None))
-
-            result = {
-                'author': data.get('author') or (best_match.get('author_name') if best_match else None),
-                'title': data.get('title') or (best_match.get('title') if best_match else None),
-                'narrator': data.get('narrator'),
-                'series': best_match.get('series_name') if best_match else None,
-                'series_num': best_match.get('series_position') if best_match else None,
-                'book_id': book_id,
-                'asin': asin,
-                'language': language,
-                'source': mapped_source,
-                'sl_source': sl_source,  # Where SL got the data: 'database', 'audio', or 'live_scrape'
-                'requeue_suggested': requeue_suggested,  # True if LM should retry later
-                'confidence': 'high' if best_match or sl_source == 'database' else 'medium',
-                'transcript': transcript[:500],
-            }
-            result = _sanitize_api_response(result, context='SKALDLEITA')
-            result.update(provider_skaldleita_identity(data, url))
-
-            if result['author'] and result['title']:
-                logger.info(f"[SKALDLEITA] Identified: {result['author']} - {result['title']}" +
-                           (f" ({result['series']} #{result['series_num']})" if result.get('series') else ""))
-                return result
-
-            if transcript:
-                logger.info(f"[SKALDLEITA] No match but got transcript ({len(transcript)} chars) - returning for AI fallback")
-                return {'transcript': transcript, 'source': mapped_source}
-
-            logger.warning("[SKALDLEITA] No identification and no transcript returned")
-            return None
+            return _map_identify_audio_result(data, url)
 
         finally:
             if os.path.exists(tmp_path):
