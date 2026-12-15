@@ -361,5 +361,10 @@ with tempfile.TemporaryDirectory() as tmp:
     html = client.get('/library').get_data(as_text=True)
     check("library has LOCALIZE_LANGUAGE = null in native mode", 'const LOCALIZE_LANGUAGE = null;' in html)
 
+settings_html = (Path(app_module.__file__).parent / 'templates' / 'settings.html').read_text()
+check("model box is read-only in text-chain mode (bot review: it has no effect there)",
+      'onchange="syncLocalizationModelField()"' in settings_html and 'model.readOnly = chain;' in settings_html
+      and "addEventListener('DOMContentLoaded', syncLocalizationModelField)" in settings_html)
+
 print(f"\nRESULTS: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

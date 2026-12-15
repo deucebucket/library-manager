@@ -251,7 +251,7 @@
                                     <div class="row g-2">
                                         <div class="col-6">
                                             <label class="form-label small mb-1" for="localization_provider">Title lookup provider</label>
-                                            <select class="form-select bg-dark text-light form-select-sm" name="localization_provider" id="localization_provider">
+                                            <select class="form-select bg-dark text-light form-select-sm" name="localization_provider" id="localization_provider" onchange="syncLocalizationModelField()">
                                                 <option value="" {% if not config.localization_provider %}selected{% endif %}>Same as text AI chain</option>
                                                 <option value="ollama" {% if config.localization_provider == 'ollama' %}selected{% endif %}>Ollama (local)</option>
                                                 <option value="openai_compatible" {% if config.localization_provider == 'openai_compatible' %}selected{% endif %}>OpenAI-compatible (local / own server)</option>
@@ -2204,7 +2204,22 @@ function toggleLanguageTagOptions() {
     if (locDiv) {
         locDiv.style.display = mode === 'preferred' ? 'block' : 'none';
     }
+    syncLocalizationModelField();
     updateLanguageTagPreview();
+}
+
+// The model box only applies to a specific provider; with the text chain each
+// provider uses its own model. readOnly (not disabled) keeps the saved value.
+document.addEventListener('DOMContentLoaded', syncLocalizationModelField);
+function syncLocalizationModelField() {
+    const provider = document.getElementById('localization_provider');
+    const model = document.getElementById('localization_model');
+    if (!provider || !model) return;
+    const chain = !provider.value;
+    model.readOnly = chain;
+    model.classList.toggle('opacity-50', chain);
+    model.placeholder = chain ? 'Pick a provider to set a model' : "Provider's model";
+    model.title = chain ? 'Each provider in the text AI chain uses its own model from AI settings' : '';
 }
 
 function updateLanguageTagPreview() {
