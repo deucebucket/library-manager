@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple, Type
 
 from library_manager.database import insert_history_entry
+from library_manager.pipeline.layer_audio_id import _author_name_parts, _titles_agree
 from library_manager.utils.skaldleita_identity import skaldleita_identity
 from library_manager.utils.validation import (
     is_valid_author_for_recommendation, is_valid_title_for_recommendation,
@@ -183,8 +184,6 @@ def lookup_only_results(messy_names: List[str], api_results: List[Optional[Dict]
     never applied automatically, and a book without a backed match (no author or
     title) goes to Needs Attention on its own instead of the batch being refetched.
     """
-    from library_manager.pipeline.layer_audio_id import _author_name_parts, _titles_agree
-
     results = []
     for name, found in zip(messy_names, api_results):
         if not found or '[FOLDER NAME UNRELIABLE' in name.upper():
