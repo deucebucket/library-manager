@@ -568,6 +568,15 @@ def _map_identify_audio_result(data, url):
     return None
 
 
+def sl_unavailable(reason, retry_after=None):
+    """Issue #358: Skaldleita couldn't answer right now (rate limit, server error, timeout).
+
+    Distinct from None ("no identification"), so Layer 1 can keep the book for
+    audio ID and try again later instead of moving it on for good.
+    """
+    return {'sl_unavailable': reason, 'retry_after': retry_after}
+
+
 def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, api_key=None):
     """
     Use Skaldleita's GPU-powered Whisper API to identify a book from audio.
@@ -670,6 +679,7 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
             # adaptively increase min_delay if Retry-After header is present
             if response.status_code == 429:
                 rl = handle_rate_limit_response(response, 'bookdb')
+                retry_secs = None
                 if rl['retry_after']:
                     try:
                         retry_secs = int(rl['retry_after'])
@@ -682,13 +692,15 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
                     except (ValueError, TypeError):
                         pass
                 logger.warning("[SKALDLEITA] Rate limited (429) on audio identify")
-                return None
+                return sl_unavailable('rate_limited', retry_secs or 300)
 
             if handle_terminal_auth_response(response, 'SKALDLEITA AUDIO SUBMIT'):
                 return None
 
             if response.status_code != 200:
                 logger.warning(f"[SKALDLEITA] API returned {response.status_code}")
+                if response.status_code >= 500:
+                    return sl_unavailable('server_error')
                 return None
 
             submit_data = response.json()
@@ -780,7 +792,7 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
 
                 else:
                     logger.warning(f"[SKALDLEITA] Timed out waiting for result after {max_wait}s")
-                    return None
+                    return sl_unavailable('timeout')
 
             else:
                 # Old sync system - response has result directly
@@ -810,7 +822,10 @@ def identify_audio_with_bookdb(audio_file, extract_seconds=90, bookdb_url=None, 
 
     except requests.exceptions.Timeout:
         logger.warning("[SKALDLEITA] Request timed out")
-        return None
+        return sl_unavailable('timeout')
+    except requests.exceptions.ConnectionError as e:
+        logger.warning(f"[SKALDLEITA] Can't reach Skaldleita: {e}")
+        return sl_unavailable('unreachable')
     except Exception as e:
         logger.warning(f"[SKALDLEITA] Error: {e}")
         return None

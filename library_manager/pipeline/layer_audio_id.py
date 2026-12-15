@@ -339,6 +339,15 @@ def _validate_ai_result_against_path(result: Dict, folder_hint: str, book_path: 
     return result
 
 
+# Issue #358: while Skaldleita is rate-limited (or briefly down), audio ID is
+# paused instead of moving every waiting book past it for good.
+_sl_audio_paused_until = 0.0
+# Real outages (not rate limits) per book; after this many the book moves on, so
+# an install that can't reach Skaldleita at all still gets the other layers.
+_SL_OUTAGE_TRIES = 3
+_sl_outage_tries: Dict[int, int] = {}
+
+
 def _complete_result_from_path(result: Dict, folder_hint: str, book_path: str) -> Dict:
     """
     Use path info to complete partial/truncated Skaldleita results.
@@ -551,6 +560,7 @@ def process_layer_1_audio(
             )
 
         audio_file = pick_intro_audio_file(book_path)
+        sl_unavailable_reason = None
 
         if not audio_file:
             # No audio file - this is likely an ebook. Try to identify from filename + Skaldleita
@@ -708,12 +718,28 @@ def process_layer_1_audio(
             # Show status: Using Skaldleita (free, GPU Whisper)
             set_current_provider("Skaldleita", "Transcribing audio with GPU Whisper...", is_free=True)
             api_start = time.time()
-            bookdb_result = identify_audio_with_bookdb(
-                audio_file,
-                bookdb_url=config.get('bookdb_url'),
-                api_key=config.get('bookdb_api_key')
-            )
-            set_api_latency(int((time.time() - api_start) * 1000))
+            global _sl_audio_paused_until
+            if time.time() < _sl_audio_paused_until:
+                bookdb_result = {'sl_unavailable': 'paused'}
+            else:
+                bookdb_result = identify_audio_with_bookdb(
+                    audio_file,
+                    bookdb_url=config.get('bookdb_url'),
+                    api_key=config.get('bookdb_api_key')
+                )
+                set_api_latency(int((time.time() - api_start) * 1000))
+
+            # Issue #358: "couldn't answer now" is not "no identification"
+            if bookdb_result and bookdb_result.get('sl_unavailable'):
+                sl_unavailable_reason = bookdb_result['sl_unavailable']
+                if sl_unavailable_reason != 'paused':
+                    pause = bookdb_result.get('retry_after') or 120
+                    _sl_audio_paused_until = time.time() + pause
+                    logger.warning(f"[LAYER 1/AUDIO] Skaldleita unavailable ({sl_unavailable_reason}); "
+                                   f"pausing audio ID for {int(pause)}s")
+                    if sl_unavailable_reason != 'rate_limited':
+                        _sl_outage_tries[row['book_id']] = _sl_outage_tries.get(row['book_id'], 0) + 1
+                bookdb_result = None
 
             # Phase 5: Handle requeue_suggested from SL (Skaldleita backbone)
             # If SL has author/title but suggests requeue (live scrape added to staging),
@@ -799,7 +825,20 @@ def process_layer_1_audio(
                 set_current_provider("Local Whisper", "Transcribing audio locally...", is_free=True)
                 transcript = transcribe_audio_intro(audio_file)
 
+            if not transcript and sl_unavailable_reason and (
+                    sl_unavailable_reason in ('rate_limited', 'paused')
+                    or _sl_outage_tries.get(row['book_id'], 0) < _SL_OUTAGE_TRIES):
+                # Issue #358: keep the book for audio ID; don't count it, so the worker
+                # moves on to other layers and comes back once Skaldleita answers again.
+                wait = max(0, int(_sl_audio_paused_until - time.time()))
+                logger.info(f"[LAYER 1/AUDIO] Skaldleita unavailable ({sl_unavailable_reason}) - keeping "
+                            f"{len(batch) - processed} book(s) for audio ID, retrying in ~{wait}s")
+                if update_processing_status:
+                    update_processing_status(f"Layer 1: Skaldleita busy, retrying in ~{wait}s")
+                break
+
             if not transcript:
+                _sl_outage_tries.pop(row['book_id'], None)
                 logger.warning(f"[LAYER 1/AUDIO] Transcription failed, advancing to Layer 2: {book_path}")
                 conn = get_db()
                 c = conn.cursor()
