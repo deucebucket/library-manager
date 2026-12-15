@@ -95,6 +95,8 @@ jobs:
 
           python test-env/test-library-all-view-ids.py
 
+          python test-env/test-undo-interrupted.py
+
   version-check:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
