@@ -89,6 +89,8 @@ jobs:
 
           python test-env/test-language-evidence.py
 
+          python test-env/test-intro-transcription-language.py
+
   version-check:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
