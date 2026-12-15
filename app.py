@@ -1252,6 +1252,11 @@ def get_localized_title_via_ai(title, author, target_language, config):
     Returns:
         dict with localized_title and is_translation, or None on failure
     """
+    # English is a valid target on purpose (Issue #337): an English-preferring
+    # user with "El nombre del viento" pending wants "The Name of the Wind".
+    # Nothing calls this unprompted; it runs only when the user presses a
+    # fix's translate button, and titles that already look English stop
+    # earlier (see api_localized_title).
     if not target_language:
         return None
 
@@ -9405,6 +9410,10 @@ def api_localized_title(history_id):
     title = row['new_title'] or row['old_title']
     author = row['new_author'] or row['old_author']
     lang_name = LANGUAGE_NAMES.get(language, language)
+    # ``language`` is the user's preferred language (_localized_title_target),
+    # so it is also the right ``preferred_language`` argument. Since #336 only
+    # English skips the evidence check, and only for an English-preferring user;
+    # a German-looking title still needs German evidence here.
     if detect_title_language(title, language) == language:
         return jsonify({'success': True, 'title': None, 'language': language, 'language_name': lang_name,
                         'message': f"'{title}' already looks {lang_name}"})
