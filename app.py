@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.172"
+APP_VERSION = "0.9.0-beta.173"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -919,24 +919,19 @@ def send_error_report_email(reports: list, user_message: str = None) -> dict:
 
 # ============== LANGUAGE DETECTION ==============
 
-def detect_title_language(text):
+def detect_title_language(text, preferred_language=None):
     """
-    Detect the language of a title/text using langdetect.
-    Returns ISO 639-1 language code or 'en' as fallback.
-    """
-    if not text or len(text.strip()) < 3:
-        return 'en'  # Too short to detect
+    Detect the language of a title using langdetect, gated on evidence.
+    Returns an ISO 639-1 code, or 'en' when the guess is unsupported.
 
-    try:
-        from langdetect import detect, DetectorFactory
-        # Make detection deterministic
-        DetectorFactory.seed = 0
-        detected = detect(text)
-        logger.debug(f"Detected language '{detected}' for text: {text}")
-        return detected
-    except Exception as e:
-        logger.debug(f"Language detection failed for '{text}': {e}")
-        return 'en'  # Default to English on failure
+    Issue #318: short Latin-script titles are confidently misdetected
+    ("Alien: Covenant Origins" -> nl), so a non-preferred language needs
+    function-word evidence; see library_manager.utils.title_language.
+    """
+    from library_manager.utils.title_language import detect_title_language as _gated_title_language
+    detected = _gated_title_language(text, preferred_language)
+    logger.debug(f"Detected language '{detected}' for text: {text}")
+    return detected or 'en'
 
 
 def should_preserve_original_title(original_title, suggested_title, config):
@@ -959,11 +954,11 @@ def should_preserve_original_title(original_title, suggested_title, config):
         return False
 
     # Detect language of original title
-    original_lang = detect_title_language(original_title)
-    suggested_lang = detect_title_language(suggested_title)
-
     # Get user's preferred language
     preferred_lang = config.get('preferred_language', 'en')
+
+    original_lang = detect_title_language(original_title, preferred_lang)
+    suggested_lang = detect_title_language(suggested_title, preferred_lang)
 
     # If original is in user's preferred language but suggestion is in English,
     # preserve the original (user wants German, original is German, don't replace with English)
@@ -1481,7 +1476,7 @@ def gather_all_api_candidates(title, author=None, config=None):
     if config and config.get('strict_language_matching', True) and preferred_lang != 'en':
         filtered_candidates = []
         for c in unique_candidates:
-            title_lang = detect_title_language(c.get('title', ''))
+            title_lang = detect_title_language(c.get('title', ''), preferred_lang)
             # Accept if language matches preference OR if detection is uncertain (short titles, mixed content)
             if title_lang == preferred_lang or title_lang == 'en':
                 # Accept English as fallback since many databases only have English metadata
@@ -3871,7 +3866,7 @@ Only invent nothing. Return null rather than guess."""
             # Issue #81: Strict language matching - reject cross-language AI results
             preferred_lang = config.get('preferred_language', 'en') if config else 'en'
             if config and config.get('strict_language_matching', True) and preferred_lang != 'en':
-                result_lang = detect_title_language(ai_result.get('title', ''))
+                result_lang = detect_title_language(ai_result.get('title', ''), preferred_lang)
                 # Reject if result is clearly in a different non-English language
                 if result_lang not in (preferred_lang, 'en'):
                     logger.warning(f"AI returned {result_lang} result, user prefers {preferred_lang}: {ai_result.get('title')}")
@@ -6501,7 +6496,8 @@ def apply_fix(history_id):
     fix_lang = _extract_detected_language(book_row['profile']) if book_row else None
     fix_languages = _extract_languages(book_row['profile']) if book_row else []
     if not fix_lang and fix_title:
-        fix_lang = detect_title_language(fix_title)
+        fix_lang = detect_title_language(
+            fix_title, load_config().get('preferred_language', 'en'))
     audible_url = _build_audible_url(metadata_book_id, fix_lang)
 
     # Get new_path - compute from metadata if None
@@ -13166,7 +13162,7 @@ def api_manual_match():
                 lib_path = old_p.parent.parent
 
         # Detect language from title for multi-language naming
-        lang_code = detect_title_language(new_title) if new_title else None
+        lang_code = detect_title_language(new_title, config.get('preferred_language', 'en')) if new_title else None
 
         # Issue #294: ASIN for the {asin} template variable - prefer the
         # selected BookDB result, fall back to the persisted profile
@@ -13351,7 +13347,7 @@ def api_edit_book():
                     lib_path = old_p.parent.parent
 
         # Detect language from title for multi-language naming
-        lang_code = detect_title_language(new_title) if new_title else None
+        lang_code = detect_title_language(new_title, config.get('preferred_language', 'en')) if new_title else None
 
         # Issue #294: ASIN for the {asin} template variable - prefer the
         # selected BookDB result, fall back to the persisted profile

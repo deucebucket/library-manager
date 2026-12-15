@@ -24,23 +24,12 @@ from library_manager.config import use_skaldleita_for_audio
 from library_manager.database import insert_history_entry, get_series_language_override
 from library_manager.utils.skaldleita_identity import skaldleita_identity
 from library_manager.utils.path_safety import ISO_639_2_TO_1
+from library_manager.utils.title_language import detect_title_language as _detect_title_language
 from library_manager.utils.validation import (
     is_garbage_author_match, is_placeholder_author,
     is_valid_author_for_recommendation, is_valid_title_for_recommendation
 )
 from library_manager.worker import set_current_provider, set_api_latency, set_confidence
-
-# Language detection for multi-language naming
-def _detect_title_language(text):
-    """Detect language from title text."""
-    if not text or len(text) < 3:
-        return None
-    try:
-        from langdetect import detect, DetectorFactory
-        DetectorFactory.seed = 0
-        return detect(text)
-    except Exception:
-        return None
 
 
 def _normalize_language_code(language_code):
@@ -116,7 +105,7 @@ def _resolve_metadata_language(
                 return audio_language
 
     if title:
-        return _detect_title_language(title)
+        return _detect_title_language(title, (config or {}).get('preferred_language', 'en'))
 
     return None
 

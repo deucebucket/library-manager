@@ -2,6 +2,18 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.173] - Unreleased
+
+### Fixed
+- **#318: False book languages from edition metadata and short titles** - Skaldleita's
+  audio-ID `language` (the catalog language of one matched edition) no longer becomes a
+  book's language; only Skaldleita's `detected_language` describes the audio, and the
+  edition value is kept as `edition_language`. Title language guesses now need evidence:
+  a non-preferred Latin-script language requires a function word (or, for languages without
+  a word list, a letter distinctive to it, such as Czech `ů`), so short English titles
+  are no longer tagged Dutch/Latvian/French, kept as "foreign originals", or filtered out
+  for non-English users. The four duplicated title detectors now share one implementation.
+
 ## [0.9.0-beta.172] - Unreleased
 
 ### Security
