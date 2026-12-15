@@ -2,6 +2,15 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.188] - Unreleased
+
+### Changed
+- **#347: Skaldleita's spoken-language result, with an explicit trust rule** - Skaldleita now
+  reports the language it heard (and, from its local fallback, a probability). A detection scored
+  0.80 or higher is used as-is; an unscored one (the usual case) is checked by LM's own audio
+  detection when enabled, otherwise preferred over a title-text guess. Before, any language that
+  came back with an identification skipped LM's own check outright.
+
 ## [0.9.0-beta.185] - Unreleased
 
 ### Fixed
