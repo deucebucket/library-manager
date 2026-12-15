@@ -18,6 +18,8 @@ from library_manager.utils.title_language import (
     _has_non_latin_letters,
     _normalize,
     detect_title_language,
+    has_language_evidence,
+    title_words,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,8 +37,17 @@ _cache = OrderedDict()
 _cache_lock = threading.Lock()
 
 
-def _cache_key(title, author, language):
-    return ((title or '').strip().lower(), (author or '').strip().lower(), language)
+def _cache_key(title, author, language, config):
+    # The slot is part of the key: a miss from one model must not hide the
+    # answer a different provider/model would give after the user switches.
+    config = config or {}
+    slot = (
+        (config.get('localization_provider') or '').strip().lower(),
+        (config.get('localization_model') or '').strip(),
+        tuple(config.get('text_provider_chain') or ()),
+        (config.get('ai_provider') or '').strip().lower(),
+    )
+    return ((title or '').strip().lower(), (author or '').strip().lower(), language, slot)
 
 
 def clear_cache():
@@ -61,9 +72,17 @@ def check_localized_title(original_title, candidate, language):
         if not _has_non_latin_letters(candidate):
             return False, 'wrong_script'
         return True, 'ok'
+    target_evidence = has_language_evidence(candidate, language)
     detected = detect_title_language(candidate, language)
-    if detected and detected != language:
+    if detected and detected != language and not target_evidence:
+        # "Bilbo le Hobbit" also matches Italian function words; only reject
+        # when nothing in the title points at the target language.
         return False, f'looks_{detected}'
+    original_words = title_words(original_title)
+    if original_words and original_words <= title_words(candidate) and not target_evidence:
+        # "Dune" -> "Dune: Messiah": every original word kept, nothing of the
+        # target language added. A different book or a subtitle, not a translation.
+        return False, 'not_translated'
     return True, 'ok'
 
 
@@ -78,7 +97,7 @@ def find_localized_title(title, author, language, config, sources):
     if not title or not language:
         return {'title': None, 'reason': 'missing_input'}
 
-    key = _cache_key(title, author, language)
+    key = _cache_key(title, author, language, config)
     with _cache_lock:
         if key in _cache:
             _cache.move_to_end(key)

@@ -21,6 +21,11 @@
 >   official title in your language (e.g. *Der Name des Windes*) and asks before using it.
 > - It can run on its own model, including a local one (Ollama / OpenAI-compatible).
 
+> **beta.182** - **No more English books labelled in your language**
+> - A short English title like *Alien: Covenant Origins* is no longer guessed to be Dutch (or
+>   German, ...) just because that's your preferred language, so it isn't kept over a correct
+>   title or filed in the wrong language folder.
+
 > **beta.180** - **Voice model lives with your data**
 > - The voice-ID model is now kept in LM's data folder (`LM_MODEL_CACHE` to override), so Docker
 >   doesn't re-download it and it stays off the system disk.

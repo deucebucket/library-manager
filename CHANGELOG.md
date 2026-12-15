@@ -12,7 +12,9 @@ All notable changes to Library Manager will be documented in this file.
   confirmed title changes the fix: its title and destination folder, in the book's own library.
   That book is then locked against rescans. Nothing is renamed automatically. Answers are checked
   before they are offered: they must differ from the current title, must not look like another
-  language, and must use your language's script.
+  language unless they also show your language's own words, must not just be the original plus
+  extra words (*Dune* → *Dune: Messiah*), and must use your language's script. A miss is
+  remembered only for the model that gave it, so switching models gets a fresh lookup.
 - The lookup has its own model slot (*Title lookup provider* / *Model* under Multi-Language
   Naming), so it can run on a local Ollama or OpenAI-compatible server, or on a different key
   than identification. Blank uses the text provider chain. Sources are pluggable, so a catalog
@@ -22,6 +24,20 @@ All notable changes to Library Manager will be documented in this file.
 - The "Tagged" mode is now labelled "Book's own title + language tag", which is what it always
   did. English is allowed as a lookup target (an English-preferring user can look up
   *The Name of the Wind* for *El nombre del viento*).
+
+## [0.9.0-beta.182] - Unreleased
+
+### Fixed
+- **#336: Your preferred language needs evidence too** - A title's language guess was accepted
+  without proof when it matched your preferred language, so a Dutch user's
+  *Alien: Covenant Origins* was labelled Dutch. That label made LM keep the wrong original title
+  instead of applying a correction, and put English books into the Dutch language folder. Now
+  only English, for an English-preferring user, skips the evidence check; any other language
+  needs a function word or a letter distinctive to it. A title with no evidence is "unknown"
+  instead of being reported as English: it gets no language tag and passes the strict-language
+  filters. *Keep original titles* still protects titles in your language that carry no evidence
+  (*Die Verwandlung*, *Tintenherz*): such a title is kept when the suggestion looks like a
+  translation (no words in common), while a correction that shares words goes through.
 
 ## [0.9.0-beta.181] - Unreleased
 

@@ -45,6 +45,12 @@ for original, candidate, lang, ok in [
         ("The Master and Margarita", "Мастер и Маргарита", 'ru', True),
         ("The Master and Margarita", "Master i Margarita", 'ru', False),  # Russian must be Cyrillic
         ("El nombre del viento", "The Name of the Wind", 'en', True),     # English users can use it too
+        ("Sturmlicht", "sturmlicht", 'de', False),                       # only the same-title check catches this
+        ("The Hobbit", "Bilbo le Hobbit", 'fr', True),                    # also matches Italian words; has French
+        ("Dune", "Dune: Messiah", 'de', False),                          # a different book, not a translation
+        ("Neuromancer", "Neuromancer (Roman)", 'de', False),
+        ("Harry Potter and the Philosopher's Stone", "Harry Potter und der Stein der Weisen", 'de', True),
+        ("Dune", "Der Wüstenplanet", 'de', True),
 ]:
     got, reason = tl.check_localized_title(original, candidate, lang)
     check(f"{lang}: {candidate[:30]!r} for {original!r} -> {ok}", got is ok, f"got: {got} ({reason})")
@@ -97,6 +103,22 @@ check("Russian title in Cyrillic accepted even if langdetect says bg",
       tl.check_localized_title("Metro 2033", "Метро 2033", 'ru')[0] is True)
 check("AI lookup no longer refuses English as a target",
       "if not target_language or target_language == 'en':" not in Path(app_module.__file__).read_text())
+
+
+# Review finding: a miss must not stick after the user changes model.
+tl.clear_cache()
+weak = lambda *a: {'localized_title': 'Dune', 'is_translation': False}  # noqa: E731
+res = tl.find_localized_title("Dune", "Frank Herbert", 'de', {'localization_provider': 'ollama', 'localization_model': 'tiny'},
+                              [('ai', weak)])
+check("weak model: no title", res.get('title') is None, f"got: {res}")
+strong = lambda *a: {'localized_title': 'Der Wüstenplanet', 'is_translation': True}  # noqa: E731
+res = tl.find_localized_title("Dune", "Frank Herbert", 'de', {'localization_provider': 'ollama', 'localization_model': 'big'},
+                              [('ai', strong)])
+check("after switching model the new model is asked (miss not cached across slots)",
+      res.get('title') == 'Der Wüstenplanet', f"got: {res}")
+res = tl.find_localized_title("Dune", "Frank Herbert", 'de', {'localization_provider': 'ollama', 'localization_model': 'tiny'},
+                              [('ai', strong)])
+check("same slot still served from cache", res.get('title') is None, f"got: {res}")
 
 
 print("\n--- Model slot ---")
@@ -208,6 +230,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check("destination folder uses the new title, not the old one",
           'Der Name des Windes' in Path(row['new_path']).name and 'Name of the Wind' not in row['new_path'],
           f"got: {row['new_path']}")
+    check("narrator and year still in the rebuilt folder name",
+          'Nick Podehl' in row['new_path'] and '2007' in row['new_path'], f"got: {row['new_path']}")
     check("series/narrator/year kept on the fix",
           row['new_series'] == 'Kingkiller Chronicle' and row['new_narrator'] == 'Nick Podehl' and row['new_year'] == '2007')
     check("still pending (user applies it as usual)", row['status'] == 'pending_fix')
@@ -231,6 +255,58 @@ with tempfile.TemporaryDirectory() as tmp:
     check("title already German -> no suggestion, no AI call",
           r.status_code == 200 and r.json.get('title') is None and len(ai_calls) == 1,
           f"got: {r.get_data(as_text=True)[:200]} calls={len(ai_calls)}")
+
+    # Review finding: an English title langdetect calls German must still be looked up
+    # (was answered "already looks German" before #336's evidence rule).
+    conn = database.get_db()
+    c = conn.cursor()
+    c.execute("""INSERT INTO books (path, current_author, current_title, status, profile)
+                 VALUES (?, 'Card', 'enders game', 'pending_fix', ?)""",
+              (str(lib / 'Card' / 'enders game'), '{"languages": ["en", "de"]}'))
+    ender_book = c.lastrowid
+    c.execute("""INSERT INTO history (book_id, old_author, old_title, new_author, new_title, old_path, new_path, status)
+                 VALUES (?, 'Card', 'enders game', 'Orson Scott Card', "Ender's Game", ?, ?, 'pending_fix')""",
+              (ender_book, str(lib / 'Card' / 'enders game'), str(lib / 'Orson Scott Card' / "Ender's Game")))
+    ender_fix = c.lastrowid
+    conn.commit()
+    conn.close()
+    app_module.get_localized_title_via_ai = lambda *a: (ai_calls.append(a[0]) or
+                                                        {'localized_title': 'Das große Spiel', 'is_translation': True})
+    before = len(ai_calls)
+    r = client.post(f'/api/localized_title/{ender_fix}')
+    check("'Ender's Game' is looked up for a German user", len(ai_calls) == before + 1 and
+          r.get_json().get('title') == 'Das große Spiel', f"got: {r.get_data(as_text=True)[:200]}")
+
+    # The profile's language list reaches the path builder, as in apply_fix.
+    captured = {}
+    real_build = app_module.build_new_path
+
+    def capture_build(*a, **k):
+        captured.update(k)
+        return real_build(*a, **k)
+    app_module.build_new_path = capture_build
+
+    # Review finding: an edit between lookup and update must win.
+    real_lookup = app_module._lookup_localized_title
+
+    def lookup_then_edit(*a, **k):
+        result = real_lookup(*a, **k)
+        conn2 = sqlite3.connect(db_path)
+        conn2.execute("UPDATE history SET new_author = 'O. S. Card' WHERE id = ?", (ender_fix,))
+        conn2.commit()
+        conn2.close()
+        return result
+    app_module._lookup_localized_title = lookup_then_edit
+    r = client.post(f'/api/localized_title/{ender_fix}/use', json={'title': 'Das große Spiel'})
+    app_module._lookup_localized_title = real_lookup
+    app_module.build_new_path = real_build
+    conn = sqlite3.connect(db_path)
+    ender_title = conn.execute('SELECT new_title FROM history WHERE id = ?', (ender_fix,)).fetchone()[0]
+    conn.close()
+    check("profile languages passed to the path builder", captured.get('languages') == ['en', 'de'],
+          f"got: {captured.get('languages')}")
+    check("a concurrent edit makes /use refuse (409)", r.status_code == 409, f"got: {r.status_code}")
+    check("a concurrent edit is not overwritten", ender_title == "Ender's Game", f"got: {ender_title}")
 
     print("\n--- Pages ---")
     for page in ('/library', '/history'):
