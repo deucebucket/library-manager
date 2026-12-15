@@ -11,7 +11,7 @@ Features:
 - Multi-provider AI (Gemini, OpenRouter, Ollama, OpenAI-compatible APIs)
 """
 
-APP_VERSION = "0.9.0-beta.182"
+APP_VERSION = "0.9.0-beta.184"
 GITHUB_REPO = "deucebucket/library-manager"  # Your GitHub repo
 
 # Versioning Guide:
@@ -11180,13 +11180,21 @@ def api_library():
 
     else:  # 'all' - show everything from books table
         order = build_order_by(BOOK_SORT_COLS, 'current_author ASC, current_title ASC')
+        # Issue #339: join ONE history row per book (its pending fix if any,
+        # otherwise its newest entry) and expose that row's id: the row actions
+        # (Apply/Reject/Undo/Dismiss) take a history id, not a book id.
         c.execute('''SELECT b.id, b.path, b.current_author, b.current_title, b.status,
                             b.user_locked, b.confidence, b.media_type, b.folder_triage,
+                            h.id as history_id,
                             h.old_author, h.old_title, h.new_author, h.new_title,
                             h.old_path, h.new_path, h.status as history_status,
                             h.fixed_at, h.error_message
                      FROM books b
-                     LEFT JOIN history h ON h.book_id = b.id
+                     LEFT JOIN history h ON h.id = (
+                         SELECT h2.id FROM history h2
+                         WHERE h2.book_id = b.id
+                         ORDER BY CASE WHEN h2.status = 'pending_fix' THEN 0 ELSE 1 END, h2.id DESC
+                         LIMIT 1)
                      WHERE b.status NOT IN ('series_folder', 'multi_book_files')
                      ''' + order + '''
                      LIMIT ? OFFSET ?''', (per_page, offset))
@@ -11225,6 +11233,7 @@ def api_library():
             }
             # Overlay history data when present
             if history_status:
+                item['id'] = row['history_id']
                 item['old_author'] = row['old_author']
                 item['old_title'] = row['old_title']
                 item['new_author'] = row['new_author']
