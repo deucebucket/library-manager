@@ -2,6 +2,18 @@
 
 All notable changes to Library Manager will be documented in this file.
 
+## [0.9.0-beta.182] - Unreleased
+
+### Fixed
+- **#336: Your preferred language needs evidence too** - A title's language guess was accepted
+  without proof when it matched your preferred language, so a Dutch user's
+  *Alien: Covenant Origins* was labelled Dutch. That label made LM keep the wrong original title
+  instead of applying a correction, and put English books into the Dutch language folder. Now
+  only English, for an English-preferring user, skips the evidence check; any other language
+  needs a function word or a letter distinctive to it. A title with no evidence is "unknown"
+  instead of being reported as English: it gets no language tag, passes the strict-language
+  filters, and never blocks a correction.
+
 ## [0.9.0-beta.181] - Unreleased
 
 ### Changed

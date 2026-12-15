@@ -67,7 +67,8 @@ _DISTINCTIVE_LETTERS = {
 def detect_title_language(text, preferred_language=None):
     """Return a title's language code, or None when the guess lacks evidence.
 
-    - The user's preferred language is accepted as-is.
+    - English is accepted as-is for an English-preferring user; every other
+      preferred language needs evidence like any other language (Issue #336).
     - Script-distinct languages (Cyrillic, Greek, CJK, ...) are trusted: the
       script itself is the evidence.
     - Any other Latin-script guess needs one of its function words in the title,
@@ -84,7 +85,11 @@ def detect_title_language(text, preferred_language=None):
     if not detected:
         return None
 
-    if detected == _normalize(preferred_language):
+    # Only English skips the evidence check, and only for an English-preferring
+    # user: catalog metadata is overwhelmingly English, so an unmarked title is
+    # most likely English. Any other preferred language needs evidence like the
+    # rest (Issue #336: "Alien: Covenant Origins" came back nl for a Dutch user).
+    if detected == 'en' and _normalize(preferred_language or 'en') == 'en':
         return detected
     if _has_non_latin_letters(text):
         return detected
