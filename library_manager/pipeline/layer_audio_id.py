@@ -70,15 +70,38 @@ def _extract_book_id(result: Dict) -> Optional[str]:
     return None
 
 
+# Issue #347: Skaldleita's spoken-language detection is trusted outright only
+# when it comes with a probability at least this high.
+SKALDLEITA_LANGUAGE_TRUST = 0.80
+
+
+def _parse_confidence(value) -> Optional[float]:
+    """A probability in [0, 1], or None when missing or not a number (never 0)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if 0.0 <= value <= 1.0 else None
+
+
 def _resolve_metadata_language(
     audio_file: Optional[Path],
     title: Optional[str],
     config: Dict,
     detect_audio_language_fn=None,
     language_hint: Optional[str] = None,
-    series_name: Optional[str] = None
+    series_name: Optional[str] = None,
+    audio_language: Optional[str] = None,
+    audio_language_confidence=None,
 ):
-    """Resolve metadata language using an explicit hint, configured audio detection, or title fallback."""
+    """Resolve metadata language using an explicit hint, configured audio detection, or title fallback.
+
+    ``audio_language`` is a spoken-language detection made elsewhere (Skaldleita's
+    ``detected_language``) with its ``audio_language_confidence``. Issue #347:
+    a scored detection at or above SKALDLEITA_LANGUAGE_TRUST is used as-is. An
+    unscored one (Groq reports a language but no probability) or a low-scored
+    one is "detected, unscored": LM's own audio detection runs when enabled and
+    wins; the Skaldleita value is used when LM can't detect, ahead of a title guess.
+    """
     # Issue #281: A series language lock is a hard override - skip detection entirely
     if series_name:
         override = get_series_language_override(series_name)
@@ -92,6 +115,12 @@ def _resolve_metadata_language(
             logger.debug(f"Using provided language hint '{hinted}' for metadata language")
             return hinted
 
+    remote_language = _normalize_language_code(audio_language) if audio_language else None
+    remote_confidence = _parse_confidence(audio_language_confidence)
+    if remote_language and remote_confidence is not None and remote_confidence >= SKALDLEITA_LANGUAGE_TRUST:
+        logger.info(f"[LANG] Skaldleita heard '{remote_language}' (p={remote_confidence:.2f}) - using it")
+        return remote_language
+
     if audio_file and config.get('detect_language_from_audio') and detect_audio_language_fn:
         try:
             detection = detect_audio_language_fn(str(audio_file), config)
@@ -102,7 +131,15 @@ def _resolve_metadata_language(
             audio_language = _normalize_language_code(detection['language'])
             if audio_language:
                 logger.debug(f"Audio language detected as '{audio_language}' from '{audio_file.name}'")
+                if remote_language and remote_language != audio_language:
+                    logger.info(f"[LANG] Skaldleita heard '{remote_language}' (unscored), local detection "
+                                f"'{audio_language}' - using local")
                 return audio_language
+
+    if remote_language:
+        # A real spoken-language detection beats a guess from the title text.
+        logger.info(f"[LANG] Using Skaldleita's spoken language '{remote_language}' (unscored or low score)")
+        return remote_language
 
     if title:
         return _detect_title_language(title, (config or {}).get('preferred_language', 'en'))
@@ -893,8 +930,12 @@ def process_layer_1_audio(
                         title,
                         audio_config,
                         detect_audio_language_fn=detect_audio_language,
-                        language_hint=result.get('detected_language') or result.get('language'),
-                        series_name=series
+                        # Issue #347: Skaldleita's detected_language is spoken-language
+                        # evidence with its own trust rule; other results keep the hint.
+                        language_hint=None if result.get('detected_language') else result.get('language'),
+                        series_name=series,
+                        audio_language=result.get('detected_language'),
+                        audio_language_confidence=result.get('language_confidence'),
                     )
                     if lang_code:
                         profile['detected_language'] = lang_code

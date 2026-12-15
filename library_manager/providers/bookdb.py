@@ -543,6 +543,8 @@ def _map_identify_audio_result(data, url):
         'asin': asin,
         'language': detected_language,
         'detected_language': detected_language,
+        # Issue #347: null for most jobs (Groq reports no probability) = unscored.
+        'language_confidence': data.get('language_confidence'),
         'edition_language': edition_language,
         'source': mapped_source,
         'sl_source': sl_source,  # Where SL got the data: 'database', 'audio', or 'live_scrape'

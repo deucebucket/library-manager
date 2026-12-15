@@ -4,7 +4,7 @@
 
 **Smart Audiobook Library Organizer with Multi-Source Metadata & AI Verification**
 
-[![Version](https://img.shields.io/badge/version-0.9.0--beta.185--unreleased-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0--beta.191--unreleased-blue.svg)](CHANGELOG.md)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://ghcr.io/deucebucket/library-manager)
 [![License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 
@@ -15,6 +15,14 @@
 ---
 
 ## Recent Changes (develop / beta)
+
+> **beta.191** - **Bring your own Whisper**
+> - Point Library Manager at your own Whisper server (any OpenAI-style URL), use Whisper inside
+>   LM, or Gemini, in the order you choose, with a Test button for each.
+
+> **beta.188** - **Language from what Skaldleita heard, checked when unsure**
+> - Skaldleita's spoken-language result is used directly only when it comes with a high
+>   score; otherwise LM double-checks it with its own audio detection.
 
 > **beta.185** - **German, Dutch, French... intros are heard correctly**
 > - Local Whisper no longer assumes every audiobook intro is English, so non-English books

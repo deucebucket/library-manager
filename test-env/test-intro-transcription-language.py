@@ -57,7 +57,7 @@ try:
         audio.write_bytes(b'\x00' * 1024)
 
         text = app_module.transcribe_audio_intro(str(audio))
-        check("Whisper is not forced to English", 'language' in fake.calls[-1] and fake.calls[-1]['language'] is None,
+        check("Whisper is not forced to English (no language = detect)", fake.calls[-1].get('language') is None,
               f"got: {fake.calls[-1].get('language')!r}")
         check("German intro comes back as German text",
               text and 'Der letzte Wunsch' in text and 'Sapkowski' in text, f"got: {text!r}")
